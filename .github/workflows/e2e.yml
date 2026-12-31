@@ -2,15 +2,15 @@ name: E2E (real Obsidian)
 # Runs the latest Obsidian desktop app on Windows, Linux and macOS with the built plugin
 # and checks real syncing against a fake Seafile server (test/e2e).
 on:
-  push:
-    branches: ["**"]
-  pull_request:
   workflow_dispatch:
     inputs:
       screenshots:
         description: "Also take README screenshots"
         type: boolean
         default: false
+
+permissions:
+  contents: read
 
 jobs:
   e2e:
@@ -23,13 +23,12 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
       - run: npm run build
       - run: node test/build-tests.mjs
 
@@ -75,7 +74,7 @@ jobs:
             node test/out/e2e.js --obsidian "$OBSIDIAN" --asar "$ASAR" $SHOTS
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always() && inputs.screenshots
         with:
           name: screenshots-${{ matrix.os }}

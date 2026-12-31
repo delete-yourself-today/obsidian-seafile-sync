@@ -27,7 +27,9 @@ Returning to the foreground triggers a catch-up when **When the app returns to t
 
 ## Development
 
-Use Node 22 or later. Run `npm ci`, `npm test`, and `npm run build`. CI also exercises the plugin in desktop Obsidian against a mock server. Physical iOS testing is separate.
+Use Node 22 or later. Run `npm ci`, `npm test`, and `npm run build`. Branch pushes and pull requests run the unit tests, TypeScript checks and build. Releases repeat those checks on the tagged code before publishing.
+
+Use **Actions → E2E (real Obsidian) → Run workflow** to test desktop Obsidian against a mock server on Linux, Windows and macOS. This manual suite runs independently of releases. Test significant changes on an iPhone, including edits immediately after a download and sync after returning to the foreground.
 
 Run `npm run release` from a clean main branch for a patch or pass an explicit version with `npm run release -- 1.5.0`. This checks the build, updates version files, and pushes the release commit and matching tag together. GitHub Actions publishes main.js, manifest.json and styles.css.
 

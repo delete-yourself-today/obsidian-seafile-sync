@@ -31,11 +31,11 @@ jobs:
     steps:
       - name: Validate release tag
         run: '[[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ env.RELEASE_VERSION }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -47,7 +47,7 @@ jobs:
           v=$(node -p "require('./manifest.json').version")
           [ "$v" = "${RELEASE_VERSION}" ] || { echo "Tag ${RELEASE_VERSION} != manifest $v"; exit 1; }
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest@v4
         with:
           subject-path: |
             main.js
