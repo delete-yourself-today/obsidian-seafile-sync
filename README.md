@@ -22,3 +22,5 @@ Personal fork of [Seafile Vault Sync](https://github.com/grissspy/obsidian-seafi
 Use Node 22 or later. Run `npm ci`, `npm test`, and `npm run build`. CI also exercises the plugin in desktop Obsidian against a mock server. Physical iOS testing is separate.
 
 Run `npm run release` from a clean main branch for a patch or pass an explicit version with `npm run release -- 1.5.0`. This checks the build, updates version files, and pushes the release commit and matching tag together. GitHub Actions publishes main.js, manifest.json and styles.css.
+
+If a tag push misses its workflow, use **Actions → Release → Run workflow** on main and enter the existing numeric tag. The job builds that exact tag and verifies its manifest before publishing.

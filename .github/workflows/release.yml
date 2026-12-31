@@ -5,7 +5,20 @@ name: Release
 # main.js, manifest.json and styles.css — what Obsidian downloads.
 on:
   push:
-    tags: ["*"]
+    tags: ["*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing numeric release tag to build
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
 
 permissions:
   contents: write
@@ -16,7 +29,12 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate release tag
+        run: '[[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_VERSION }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -27,7 +45,7 @@ jobs:
       - name: Check tag matches manifest
         run: |
           v=$(node -p "require('./manifest.json').version")
-          [ "$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} != manifest $v"; exit 1; }
+          [ "$v" = "${RELEASE_VERSION}" ] || { echo "Tag ${RELEASE_VERSION} != manifest $v"; exit 1; }
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
@@ -39,5 +57,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes \
+          gh release create "${RELEASE_VERSION}" --title "${RELEASE_VERSION}" --verify-tag --generate-notes \
             main.js manifest.json styles.css
