@@ -1,3 +1,4 @@
+import { checkNotifications } from "./notifications";
 import { loadSnapshot, saveSnapshot } from "../src/state";
 import { merge3 } from "../src/merge";
 import { isExcalidraw } from "../src/excalidraw";
@@ -80,6 +81,7 @@ class RegExpList {
 }
 
 async function main() {
+	await checkNotifications(check);
 	// ---------------- merge3
 	check("merge: disjoint edits", merge3("a\nb\nc\nd\ne", "A\nb\nc\nd\ne", "a\nb\nc\nd\nE") === "A\nb\nc\nd\nE");
 	check("merge: same edit", merge3("a\nb", "a\nX", "a\nX") === "a\nX");

@@ -22,6 +22,42 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 			await P.saveSettings();
 			return true;`);
 
+		// Use a fake WebSocket and the normal HTTP mock to exercise the full
+		// path from subscription through automatic sync and into the vault.
+		mock.put("/Vault/Live.md", "pushed");
+		const live = await run<boolean>(`
+			const previous = { ...P.settings };
+			const originalHttp = P.http;
+			const OriginalSocket = window.WebSocket;
+			const host = "https://seafile.example.test";
+			let socket, subscribed = false, closed = false;
+			try {
+				window.WebSocket = class {
+					constructor() { socket = this; }
+					send(body) { subscribed = JSON.parse(body).content.repos[0].jwt_token === "test-jwt"; }
+					close() { closed = true; }
+				};
+				P.http = req => req.url.endsWith("/repo-notification-jwt-token/")
+					? Promise.resolve({status: 200, text: '{"token":"test-jwt"}'})
+					: originalHttp({...req, url: req.url.replace(host, previous.server)});
+				P.settings = { ...previous, server: host, pollSeconds: 30 };
+				P.refreshNotifications();
+				if (!socket) return false;
+				socket.onopen();
+				await sleep(100);
+				socket.onmessage({data: JSON.stringify({type:"repo-update",content:{repo_id:P.settings.repoId}})});
+				for (let i = 0; i < 60 && (!L().includes("Live.md") || P.syncing); i++) await sleep(100);
+				P.settings.paused = true;
+				P.refreshNotifications();
+				return subscribed && closed && (await Rd("Live.md")) === "pushed";
+			} finally {
+				P.settings = previous;
+				P.http = originalHttp;
+				window.WebSocket = OriginalSocket;
+				P.refreshNotifications();
+			}`);
+		check("notification downloads note and pause closes socket", live);
+
 		// --- 1. first upload: notes, unicode, nested folders, binary, empty folder
 		console.log("· 1. first upload: notes, unicode, nested folders, binary, empty folder");
 		const png = Array.from({ length: 3000 }, (_, i) => (i * 7) % 256);

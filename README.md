@@ -17,6 +17,14 @@ Personal fork of [Seafile Vault Sync](https://github.com/grissspy/obsidian-seafi
 - This plugin excludes its own directory, even when settings sync is enabled. BRAT manages updates. The plugin ID differs from upstream.
 - The engine rechecks local bytes after transfers, recovers interrupted state replacements, and stops on unreadable state. Remote version checks and writes are separate requests. Let one device finish before editing the same note elsewhere.
 
+## Live library updates
+
+With automatic sync enabled, **When to sync → Live library updates** listens for Seafile library changes while Obsidian is visible. This is on by default for HTTPS servers. Set **Check the server every N seconds** above zero. The plugin connects to `/notification` on the same server, requests temporary per-library tokens, and groups events for half a second before running the regular sync engine. It never sends the account token through the socket.
+
+With a connected socket, the plugin skips polls for five minutes after each check. If the connection fails, it resumes the configured polling interval and retries with backoff. Keep the periodic sync enabled as another fallback. The log shows WebSocket subscription attempts and `sync (notification)`. Turn off **Live library updates** to use polling alone.
+
+Returning to the foreground triggers a catch-up when **When the app returns to the foreground** is enabled. Local uploads still use **N seconds after an edit**. Sign out before changing the server URL.
+
 ## Development
 
 Use Node 22 or later. Run `npm ci`, `npm test`, and `npm run build`. CI also exercises the plugin in desktop Obsidian against a mock server. Physical iOS testing is separate.

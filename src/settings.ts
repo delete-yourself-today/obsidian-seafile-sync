@@ -45,6 +45,7 @@ export interface Settings {
 	onlyFolders: string;
 	/** Vault folders synced with other libraries / folders. */
 	extraLibraries: ExtraLibrary[];
+	notifications: boolean;
 	/** Ask the server "anything new?" every N seconds while the app is open (0 = off). */
 	pollSeconds: number;
 	explorerBadges: boolean;
@@ -94,6 +95,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	syncOther: true,
 	onlyFolders: "",
 	extraLibraries: [],
+	notifications: true,
 	pollSeconds: 30,
 	explorerBadges: true,
 };
@@ -175,6 +177,7 @@ export class SeafileSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: L("Server URL", "Адрес сервера"),
+						visible: () => !this.signedIn(),
 						desc: L("For example https://cloud.example.com (without /seafhttp).", "Например https://cloud.example.com (без /seafhttp)."),
 						control: {
 							type: "text",
@@ -190,7 +193,7 @@ export class SeafileSettingTab extends PluginSettingTab {
 						name: L("Signed in", "Вход выполнен"),
 						visible: () => this.signedIn(),
 						render: (setting: Setting) => {
-							setting.setDesc(s.username ? L(`As ${s.username}`, `Как ${s.username}`) : L("Using an API token", "По API-токену"));
+							setting.setDesc([s.server, s.username || L("Using an API token", "По API-токену")].join(" · "));
 							setting.addButton((b) =>
 								b.setButtonText(L("Test connection", "Проверить связь")).onClick(async () => {
 									try {
@@ -349,10 +352,15 @@ export class SeafileSettingTab extends PluginSettingTab {
 						control: { type: "number", key: "intervalMinutes", min: 0, step: 1 },
 					},
 					{
+						name: L("Live library updates", "Обновления в реальном времени"),
+						desc: L("Use Seafile notifications over HTTPS while visible. Requires server checks above zero. Polling resumes on disconnect.", "Уведомления Seafile через HTTPS при открытом приложении. Укажите ненулевой интервал проверки сервера."),
+						control: { type: "toggle", key: "notifications" },
+					},
+					{
 						name: L("Check the server every N seconds", "Проверять сервер каждые N секунд"),
 						desc: L(
-							"0 = off. One tiny request while Obsidian is open; changes from other devices arrive within this time.",
-							"0 — выключено. Один маленький запрос, пока Obsidian открыт: правки с других устройств приходят за это время."
+							"0 disables server checks and live updates. With a socket open, skip checks for five minutes after each poll.",
+							"0 отключает проверку сервера и уведомления. При активном соединении интервал проверки не менее пяти минут."
 						),
 						control: { type: "number", key: "pollSeconds", min: 0, step: 5 },
 					},

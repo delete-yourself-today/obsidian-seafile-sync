@@ -1,3 +1,4 @@
+import { LibraryNotifications } from "./notifications";
 import { loadSnapshot, saveSnapshot } from "./state";
 import { App, debounce, Menu, Modal, Notice, Platform, Plugin, requestUrl, setIcon, TAbstractFile, TFile, TFolder } from "obsidian";
 import { fmt } from "./time";
@@ -183,15 +184,23 @@ export default class SeafileSyncPlugin extends Plugin {
 			this.onVaultChange(old, f instanceof TFolder);
 		}));
 
+		this.registerDomEvent(window, "online", () => {
+			this.refreshNotifications();
+			if (this.updates) void this.poll();
+		});
+		this.registerDomEvent(window, "offline", () => this.stopNotifications());
 		this.registerDomEvent(document, "visibilitychange", () => {
+			this.refreshNotifications();
 			if (document.visibilityState === "visible" && this.settings.syncOnResume && this.isConfigured()) {
-				if (!this.lastResult || Date.now() - this.lastResult.at > 30_000) void this.sync("resume");
+				if (this.updates || !this.lastResult || Date.now() - this.lastResult.at > 30_000) void this.sync("resume");
 			}
 		});
 
 		this.app.workspace.onLayoutReady(() => {
 			// layout ready → vault index is loaded; give other plugins a moment.
 			if (this.settings.syncOnStartup && this.isConfigured()) window.setTimeout(() => void this.sync("startup"), 3000);
+			this.notificationsReady = true;
+			this.refreshNotifications();
 			this.restartTimers();
 			void this.loadSyncedIndex().catch((e) => this.log("Cannot load sync index: " + e.message));
 			this.watchExplorer();
@@ -204,6 +213,8 @@ export default class SeafileSyncPlugin extends Plugin {
 	}
 
 	onunload() {
+		this.notificationsReady = false;
+		this.stopNotifications();
 		if (this.intervalId !== null) window.clearInterval(this.intervalId);
 		if (this.pollId !== null) window.clearInterval(this.pollId);
 		for (const o of this.observers) o.disconnect();
@@ -221,6 +232,7 @@ export default class SeafileSyncPlugin extends Plugin {
 	}
 	setToken(v: string) {
 		this.app.secretStorage.setSecret(this.secretKey("token"), v);
+		this.refreshNotifications();
 	}
 	getRepoPassword(): string {
 		return this.app.secretStorage.getSecret(this.secretKey("repo-password")) ?? "";
@@ -257,6 +269,29 @@ export default class SeafileSyncPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+		this.refreshNotifications();
+	}
+
+	private notificationsReady = false;
+	private updates?: LibraryNotifications;
+	private lastCheck = 0;
+
+	private stopNotifications() {
+		this.updates?.stop();
+		this.updates = undefined;
+	}
+
+	private refreshNotifications() {
+		this.stopNotifications();
+		if (!this.notificationsReady || !this.settings.notifications || this.settings.pollSeconds <= 0 ||
+			this.settings.paused || !this.isConfigured() || !/^https:\/\//i.test(this.settings.server) ||
+			document.visibilityState !== "visible" ||
+			navigator.onLine === false || (this.settings.wifiOnly && this.onCellular())) return;
+		const repos = [...new Set(this.targets().map(t => t.repoId))];
+		this.updates = new LibraryNotifications(this.api(), repos, () => {
+			if (document.visibilityState === "visible") void this.sync("notification");
+		}, message => this.log(message));
+		this.updates.start();
 	}
 
 	private pollId: number | null = null;
@@ -266,7 +301,10 @@ export default class SeafileSyncPlugin extends Plugin {
 		this.pollId = null;
 		const p = this.settings.pollSeconds;
 		if (p > 0) {
-			this.pollId = window.setInterval(() => void this.poll(), Math.max(10, p) * 1000);
+			this.pollId = window.setInterval(() => {
+				if (this.updates?.connected && Date.now() - this.lastCheck < 300000) return;
+				void this.poll();
+			}, Math.max(10, p) * 1000);
 			this.registerInterval(this.pollId);
 		}
 		if (this.intervalId !== null) window.clearInterval(this.intervalId);
@@ -285,9 +323,10 @@ export default class SeafileSyncPlugin extends Plugin {
 	private async poll() {
 		if (this.polling || this.syncing || !this.isConfigured() || this.settings.paused) return;
 		if (Platform.isMobile && document.visibilityState !== "visible") return; // save phone battery
-		if (this.lastResult && !this.lastResult.ok) return; // the regular interval retries failures
+		if (this.lastResult && !this.lastResult.ok) return; // regular interval retries failures
 		if (this.settings.wifiOnly && this.onCellular()) return;
 		this.polling = true;
+		this.lastCheck = Date.now();
 		try {
 			const api = this.api();
 			for (const repo of new Set(this.targets().map((x) => x.repoId))) {
@@ -786,7 +825,7 @@ export default class SeafileSyncPlugin extends Plugin {
 		}
 	}
 
-	async sync(reason: "manual" | "startup" | "interval" | "change" | "resume"): Promise<void> {
+	async sync(reason: "manual" | "startup" | "interval" | "change" | "resume" | "notification"): Promise<void> {
 		if (!this.isConfigured()) {
 			if (reason === "manual") new Notice(t("notConfigured"));
 			return;

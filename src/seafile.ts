@@ -197,6 +197,13 @@ export class SeafileApi {
 		await this.call("/api2/auth/ping/");
 	}
 
+	async notificationToken(repo: string): Promise<string> {
+		const res = await this.call(`/api/v2.1/repos/${encodeURIComponent(repo)}/repo-notification-jwt-token/`);
+		const { token } = parse<{ token?: string }>(res.text);
+		if (typeof token !== "string" || !token) throw new Error("No library notification token");
+		return token;
+	}
+
 	async listLibraries(): Promise<Library[]> {
 		const res = await this.call("/api2/repos/");
 		return parse<RepoJson[]>(res.text).map((r) => ({ id: r.id, name: r.name, encrypted: !!r.encrypted, permission: r.permission }));
