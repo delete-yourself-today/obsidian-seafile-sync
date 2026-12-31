@@ -68,7 +68,6 @@ function writeVault(serverUrl: string, lang: string) {
 			syncOnChangeSeconds: 0,
 			pollSeconds: 0,
 			notices: "all",
-			readOnly: false, syncEmptyDirs: true, deleteThreshold: 20,
 		})
 	);
 	fs.mkdirSync(userData, { recursive: true });

@@ -8,6 +8,20 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 		console.log(`Obsidian ${info.app}, plugin ${info.v}`);
 		check("plugin loads", info.v === version, info);
 
+		// Exercise the shipped defaults before opting into the two-way suite.
+		mock.put("/Vault/Read.md", "download");
+		const first = await run<string>(`
+			await W("Private.md", "local");
+			await SY();
+			return await Rd("Read.md");`);
+		check("first sync downloads without uploading", first === "download" && !mock.files.has("/Vault/Private.md"));
+		await run(`
+			P.settings.readOnly = false;
+			P.settings.syncEmptyDirs = true;
+			P.settings.deleteThreshold = 20;
+			await P.saveSettings();
+			return true;`);
+
 		// --- 1. first upload: notes, unicode, nested folders, binary, empty folder
 		console.log("· 1. first upload: notes, unicode, nested folders, binary, empty folder");
 		const png = Array.from({ length: 3000 }, (_, i) => (i * 7) % 256);
