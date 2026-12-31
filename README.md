@@ -18,7 +18,7 @@ Settings profiles, public link creation and donation links have been removed. Dr
 ## Fork behavior
 
 - **Download only** starts enabled. It downloads missing files and updates previously synced, unchanged files. Local edits stay local. Local deletions download again and remote deletions leave a local copy. Start with an empty vault to establish the baseline. Use a read-only library share for server-enforced protection.
-- To test two-way sync, use a disposable library first. Turning off **Download only** can upload local edits. File deletions prompt by default. Raising the threshold permits that many deletions without asking.
+- To test two-way sync, use a disposable library first. Turning off **Download only** can upload local edits. New vaults allow up to five file deletions per sync across both directions. Six or more require confirmation. Upgrades keep your saved threshold. Under **Conflicts and safety**, set **Ask before deleting more than N files** to 0 to always ask.
 - Empty folder sync starts off. The plugin never issues recursive server folder deletes. Empty directories can remain after a rename or deletion.
 - This plugin excludes its own directory, even when settings sync is enabled. BRAT manages updates. The plugin ID differs from upstream.
 - The engine rechecks local bytes after transfers, recovers interrupted state replacements, and stops on unreadable state. Remote version checks and writes are separate requests. Let one device finish before editing the same note elsewhere.

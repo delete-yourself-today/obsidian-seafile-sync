@@ -11,8 +11,8 @@ const en = {
 	downloaded: "⬇️ {n} received",
 	deleted: "🗑️ {n} deleted",
 	merged: "🔀 {n} merged",
-	conflicts: "⚠️ Seafile: {n} conflict(s). Both versions are kept: look for files named “(conflict …)”.",
-	fileErrors: "❌ Seafile: {n} file(s) failed. Run “Show sync log” for details.",
+	conflicts: (n: number) => `⚠️ Seafile: ${n} ${n === 1 ? "conflict" : "conflicts"}. Both versions were kept. Look for “(conflict …)” in the filename.`,
+	fileErrors: (n: number) => `❌ Seafile: ${n} ${n === 1 ? "file" : "files"} failed to sync. Run “Show sync log” for details.`,
 	failed: "❌ Seafile sync failed: {msg}",
 	authFailed: "🔑 Seafile: your session has expired or the token was revoked. Sign in again in the plugin settings.",
 	offline: "📴 Seafile: the server can't be reached. Will retry later.",
@@ -29,10 +29,10 @@ const en = {
 	statusError: "Error",
 	tooltip: "Seafile sync: click to sync now",
 	tooltipLast: "Last sync: {time}, {summary}",
-	delTitle: "🗑️ Seafile: many files to delete",
-	delIntro: "This sync would delete {n} files. If you did not expect this (wrong library or folder, the vault was moved), choose “Restore”.",
-	delLocal: "Delete on this device (they were deleted on the server)",
-	delRemote: "Delete on the server (they were deleted on this device)",
+	delTitle: (n: number) => `Delete ${n} ${n === 1 ? "file" : "files"}?`,
+	delIntro: "If this is unexpected, choose “Not now” and check the library and folder. Choose “Restore” to copy back what was deleted.",
+	delLocal: "Delete from this device",
+	delRemote: "Delete from the server",
 	delMore: "… and {n} more",
 	delNotNow: "Not now",
 	delRestore: "Restore (copy back)",
@@ -66,7 +66,7 @@ const en = {
 	trashNoMore: "Seafile: nothing more in the trash",
 	trashEmpty: "Nothing found in the trash.",
 	trashDeleted: "deleted",
-	trashRestored: "♻️ Seafile: restored {n}. They will appear after the sync.",
+	trashRestored: (n: number) => `♻️ Seafile restored ${n} ${n === 1 ? "file" : "files"}. Sync to see ${n === 1 ? "it" : "them"}.`,
 	cfTitle: "🔀 Resolve the conflict in “{name}”",
 	cfIntro: "Both versions are shown block by block. Choose what to keep for each; “both” keeps the two variants one after another. The conflict copy (from {device}) is moved to the trash afterwards.",
 	cfSame: "The versions are identical: the copy can simply be removed.",
@@ -103,8 +103,14 @@ const en = {
 	cflKeepCopy: "Keep copy",
 	cflRestoreCopy: "Restore as main",
 	cflAllMain: "Keep main files for all",
-	cflAllSure: "Sure? {n} copies go to the trash: click again",
+	cflAllSure: (n: number) => `Move ${n} ${n === 1 ? "copy" : "copies"} to the trash? Click again to confirm.`,
 };
+
+const ruRules = new Intl.PluralRules("ru");
+function ruNoun(n: number, one: string, few: string, many: string): string {
+	const form = ruRules.select(n);
+	return form === "one" ? one : form === "few" ? few : many;
+}
 
 const ru: typeof en = {
 	notConfigured: "⚙️ Seafile: сначала укажите сервер, войдите и выберите библиотеку в настройках плагина.",
@@ -116,8 +122,8 @@ const ru: typeof en = {
 	downloaded: "⬇️ получено {n}",
 	deleted: "🗑️ удалено {n}",
 	merged: "🔀 слито {n}",
-	conflicts: "⚠️ Seafile: конфликтов: {n}. Обе версии сохранены, ищите файлы «(conflict …)».",
-	fileErrors: "❌ Seafile: не удалось обработать файлов: {n}. Подробности: команда «Show sync log».",
+	conflicts: (n: number) => `⚠️ Seafile: ${n} ${ruNoun(n, "конфликт", "конфликта", "конфликтов")}. Обе версии сохранены, ищите файлы «(conflict …)».`,
+	fileErrors: (n: number) => `❌ Seafile: не удалось обработать ${n} ${ruNoun(n, "файл", "файла", "файлов")}. Подробности в журнале синхронизации.`,
 	failed: "❌ Seafile: синхронизация не удалась: {msg}",
 	authFailed: "🔑 Seafile: сессия истекла или токен отозван. Войдите снова в настройках плагина.",
 	offline: "📴 Seafile: сервер недоступен. Попробую позже.",
@@ -134,10 +140,10 @@ const ru: typeof en = {
 	statusError: "Ошибка",
 	tooltip: "Синхронизация Seafile: нажмите, чтобы запустить",
 	tooltipLast: "Последняя синхронизация: {time}, {summary}",
-	delTitle: "🗑️ Seafile: удаление многих файлов",
-	delIntro: "Эта синхронизация удалит файлов: {n}. Если вы этого не ожидали (не та библиотека или папка, хранилище перенесли), выберите «Восстановить».",
-	delLocal: "Удалить на этом устройстве (удалены на сервере)",
-	delRemote: "Удалить на сервере (удалены на этом устройстве)",
+	delTitle: (n: number) => `Удалить ${n} ${ruNoun(n, "файл", "файла", "файлов")}?`,
+	delIntro: "Если вы этого не ожидали, выберите «Не сейчас» и проверьте библиотеку и папку. Чтобы вернуть удалённые данные, выберите «Восстановить».",
+	delLocal: "Удалить на этом устройстве",
+	delRemote: "Удалить на сервере",
 	delMore: "… и ещё {n}",
 	delNotNow: "Не сейчас",
 	delRestore: "Восстановить",
@@ -171,7 +177,7 @@ const ru: typeof en = {
 	trashNoMore: "Seafile: в корзине больше ничего нет",
 	trashEmpty: "В корзине ничего не найдено.",
 	trashDeleted: "удалён",
-	trashRestored: "♻️ Seafile: восстановлено {n}. Появятся после синхронизации.",
+	trashRestored: (n: number) => `♻️ Seafile: восстановлено файлов — ${n}. Выполните синхронизацию для обновления списка.`,
 	cfTitle: "🔀 Конфликт в «{name}»",
 	cfIntro: "Обе версии показаны по блокам. Для каждого выберите, что оставить; «обе» сохранит оба варианта друг за другом. Копия конфликта (с устройства {device}) потом уйдёт в корзину.",
 	cfSame: "Версии одинаковые: копию можно просто удалить.",
@@ -208,7 +214,7 @@ const ru: typeof en = {
 	cflKeepCopy: "Оставить копию",
 	cflRestoreCopy: "Сделать основным",
 	cflAllMain: "Оставить основные для всех",
-	cflAllSure: "Точно? {n} копий уйдут в корзину — нажмите ещё раз",
+	cflAllSure: (n: number) => `Переместить ${n} ${ruNoun(n, "копию", "копии", "копий")} в корзину? Нажмите ещё раз для подтверждения.`,
 };
 
 export type MsgKey = keyof typeof en;
@@ -222,5 +228,7 @@ function lang(): typeof en {
 }
 
 export function t(key: MsgKey, vars: Record<string, string | number> = {}): string {
-	return lang()[key].replace(/\{(\w+)\}/g, (_m: string, k: string) => String(vars[k] ?? ""));
+	const message = lang()[key];
+	if (typeof message === "function") return message(Number(vars.n));
+	return message.replace(/\{(\w+)\}/g, (_m: string, k: string) => String(vars[k] ?? ""));
 }

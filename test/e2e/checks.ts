@@ -8,6 +8,8 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 		console.log(`Obsidian ${info.app}, plugin ${info.v}`);
 		check("plugin loads", info.v === version, info);
 
+		check("default deletion threshold is five", await run<boolean>(`return P.settings.deleteThreshold === 5;`));
+
 		// Exercise the shipped defaults before opting into the two-way suite.
 		mock.put("/Vault/Read.md", "download");
 		const first = await run<string>(`
@@ -18,7 +20,6 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 		await run(`
 			P.settings.readOnly = false;
 			P.settings.syncEmptyDirs = true;
-			P.settings.deleteThreshold = 20;
 			await P.saveSettings();
 			return true;`);
 
@@ -176,17 +177,26 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 		await run(`return await SY();`);
 		for (let i = 0; i < 25; i++) mock.remove(`/Vault/bulk/n${i}.md`);
 		const guard = (labels: string[]) =>
-			run<{ asked: boolean; left: number }>(`
+			run<{ asked: boolean; left: number; title: string }>(`
 			for (let i = 0; i < 50 && document.querySelector(".modal"); i++) await sleep(100);
 			const p = P.sync("manual");
-			let asked = false;
-			for (let i = 0; i < 400; i++) { await sleep(150); const b = [...([...document.querySelectorAll(".modal")].pop()?.querySelectorAll("button") ?? [])].find((x) => ${JSON.stringify(labels)}.includes(x.textContent.trim())); if (b) { asked = true; b.click(); break; } }
+			let asked = false, title = "";
+			for (let i = 0; i < 400; i++) { await sleep(150); const b = [...([...document.querySelectorAll(".modal")].pop()?.querySelectorAll("button") ?? [])].find((x) => ${JSON.stringify(labels)}.includes(x.textContent.trim())); if (b) { asked = true; title = b.closest(".modal").querySelector(".modal-title").textContent.trim(); b.click(); break; } }
 			await p;
-			return { asked, left: L().filter((x) => x.startsWith("bulk/")).length };`);
+			return { asked, title, left: L().filter((x) => x.startsWith("bulk/")).length };`);
 		const r9 = await guard(["Not now", "Не сейчас"]);
 		check("deletion guard asks, “Not now” keeps files", r9.asked && r9.left === 25, r9);
+		check("plural deletion title", ["Delete 25 files?", "Удалить 25 файлов?"].includes(r9.title), r9);
 		const r9b = await guard(["Delete", "Удалить"]);
 		check("deletion guard: “Delete” applies", r9b.asked && r9b.left === 0, r9b);
+
+		await run(`P.settings.deleteThreshold = 0; await P.saveSettings(); return true;`);
+		mock.put("/Vault/Single.md", "single");
+		await run(`return await SY();`);
+		mock.remove("/Vault/Single.md");
+		const single = await guard(["Delete", "Удалить"]);
+		check("always ask uses singular title", ["Delete 1 file?", "Удалить 1 файл?"].includes(single.title), single);
+		await run(`P.settings.deleteThreshold = 5; await P.saveSettings(); return true;`);
 
 		// --- 10. version history: restore an older version
 		console.log("· 10. version history: restore an older version");

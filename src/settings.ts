@@ -68,7 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	syncOnChangeSeconds: 3,
 	syncOnResume: true,
 	maxFileSizeMB: 100,
-	deleteThreshold: 0,
+	deleteThreshold: 5,
 	concurrency: 4,
 	notices: "errors",
 	rewriteFileServer: false,
@@ -536,7 +536,7 @@ export class SeafileSettingTab extends PluginSettingTab {
 					{ name: L("Device name", "Имя устройства"), desc: L("Used in conflict file names.", "Используется в именах копий конфликтов."), control: { type: "text", key: "deviceName" } },
 					{
 						name: L("Ask before deleting more than N files", "Спрашивать перед удалением больше N файлов"),
-						desc: L("Protects against mass deletion. 0 = always ask.", "Защита от массового удаления. 0 — всегда спрашивать."),
+						desc: L("Counts both directions per sync. Set to 0 to always ask.", "В обоих направлениях за одну синхронизацию. 0 — всегда спрашивать."),
 						control: { type: "number", key: "deleteThreshold", min: 0, step: 1 },
 					},
 				],

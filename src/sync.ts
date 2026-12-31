@@ -226,17 +226,19 @@ export class SyncEngine {
 		// ---- 4. Mass-deletion guard
 		const delL = actions.filter((a) => a.k === "delLocal").map((a) => a.path);
 		const delR = actions.filter((a) => a.k === "delRemote").map((a) => a.path);
-		if (delL.length + delR.length > opt.deleteThreshold) {
+		const deletions = delL.length + delR.length;
+		if (deletions > opt.deleteThreshold) {
+			const count = `${deletions} ${deletions === 1 ? "file" : "files"}`;
 			const answer = await opt.confirmDeletes(delL, delR);
 			if (answer === "restore") {
-				opt.log(`deletions declined: restoring ${delL.length + delR.length} files instead`);
+				opt.log(`deletions declined: restoring ${count} instead`);
 				for (let i = 0; i < actions.length; i++) {
 					const a = actions[i];
 					if (a.k === "delLocal") actions[i] = { k: "upload", path: a.path, expectRemote: null, why: "restore" };
 					else if (a.k === "delRemote") actions[i] = { k: "download", path: a.path, r: R.get(a.path)!, expectLocal: null, why: "restore" };
 				}
 			} else if (answer === "skip") {
-				opt.log(`deletions postponed (${delL.length + delR.length} files)`);
+				opt.log(`deletions postponed (${count})`);
 				res.postponed = true; // No automatic fast retry for a user decision.
 				for (let i = actions.length - 1; i >= 0; i--) if (actions[i].k === "delLocal" || actions[i].k === "delRemote") actions.splice(i, 1);
 			}
@@ -249,7 +251,7 @@ export class SyncEngine {
 		let sinceSave = 0;
 		let saving = false;
 		const total = work.length;
-		if (total) opt.log(`plan: ${total} file operations`);
+		if (total) opt.log(`plan: ${total} file ${total === 1 ? "operation" : "operations"}`);
 		opt.onProgress?.(0, total, "");
 
 		await pool(work, opt.concurrency, async (a) => {

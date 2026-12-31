@@ -307,6 +307,21 @@ async function main() {
 	r = await B.sync();
 	check("identical new files no conflict", r.conflicts === 0 && [...B.local.files.keys()].filter((p) => p.startsWith("same")).length === 1, r);
 
+	{
+		const server = new MockSeafile();
+		const phone = new Device("Phone", server);
+		for (let i = 0; i < 11; i++) server.put(`/Vault/${i}.md`, "content");
+		await phone.sync();
+		for (let i = 0; i < 5; i++) server.remove(`/Vault/${i}.md`);
+		const five = await phone.sync();
+		check("five deletions proceed at threshold five", five.deletedLocal === 5 && phone.asked === 0);
+		for (let i = 5; i < 8; i++) server.remove(`/Vault/${i}.md`);
+		for (let i = 8; i < 11; i++) phone.local.files.delete(`${i}.md`);
+		phone.deleteAnswer = "skip";
+		const six = await phone.sync();
+		check("six deletions across both directions prompt together", phone.asked === 1 && six.postponed === true && !six.deletedLocal && !six.deletedRemote);
+	}
+
 	// Mass deletion guard
 	for (let i = 0; i < 8; i++) A.local.set(`bulk/${i}.md`, "x" + i);
 	await A.sync();

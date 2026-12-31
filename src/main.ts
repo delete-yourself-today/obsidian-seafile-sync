@@ -739,9 +739,9 @@ class ConfirmDeleteModal extends Modal {
 
 	onOpen() {
 		const { contentEl } = this;
-		this.titleEl.setText(t("delTitle"));
 		const n = this.localDel.length + this.remoteDel.length;
-		contentEl.createEl("p", { text: t("delIntro", { n }) });
+		this.titleEl.setText(t("delTitle", { n }));
+		contentEl.createEl("p", { text: t("delIntro") });
 		const list = (title: string, items: string[]) => {
 			if (!items.length) return;
 			contentEl.createEl("h4", { text: `${title} (${items.length})` });
