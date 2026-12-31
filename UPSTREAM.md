@@ -1,3 +1,5 @@
+> Archived upstream documentation. See [README](README.md) for this fork.
+
 <div align="center">
 
 # ☁️ Seafile Vault Sync
@@ -168,8 +170,4 @@ npm run build
 
 To release, run `npm version patch && git push --follow-tags`; GitHub Actions builds and publishes it. Code layout: `src/sync.ts` (algorithm), `src/seafile.ts` (API client), `src/merge.ts` (three-way merge), `src/local.ts` (vault access), `src/ui.ts` (dialogs), `src/main.ts` (plugin).
 
-## ☕ Support
-
-If the plugin saves you time, you can support development on [Boosty](https://boosty.to/grispy/donate). Bug reports and ideas are welcome in [Issues](https://github.com/grissspy/obsidian-seafile-sync/issues).
-
-License: [MIT](LICENSE).
+[MIT](LICENSE)

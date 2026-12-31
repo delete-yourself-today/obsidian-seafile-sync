@@ -45,6 +45,10 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 				if (!socket) return false;
 				socket.onopen();
 				await sleep(100);
+				const originalSocket = socket;
+				P.settings.notices = "errors";
+				P.refreshNotifications();
+				if (socket !== originalSocket || closed) return false;
 				socket.onmessage({data: JSON.stringify({type:"repo-update",content:{repo_id:P.settings.repoId}})});
 				for (let i = 0; i < 60 && (!L().includes("Live.md") || P.syncing); i++) await sleep(100);
 				P.settings.paused = true;
@@ -62,10 +66,12 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 		// notification. Only the local edit trigger can send the note back.
 		await run(`
 			P.settings.syncOnChangeSeconds = 1;
+			await P.saveSettings();
 			await W("Live.md", "edited");
 			await sleep(2200);
 			for (let i = 0; i < 60 && P.syncing; i++) await sleep(100);
 			P.settings.syncOnChangeSeconds = 0;
+			await P.saveSettings();
 			return true;`);
 		check("immediate edit after download uploads automatically", text("/Vault/Live.md") === "edited");
 
@@ -160,9 +166,9 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 		// --- 8. a 5 MB file
 		console.log("· 8. a 5 MB file");
 		const big = Array.from({ length: 5 * 1024 * 1024 }, (_, i) => (i * 31 + 7) % 251);
-		await run(`const a = new Uint8Array(${big.length}); for (let i = 0; i < a.length; i++) a[i] = (i * 31 + 7) % 251; await app.vault.createBinary("attachments/big.bin", a.buffer); return await SY();`);
+		const bigLog = await run<string>(`const a = new Uint8Array(${big.length}); for (let i = 0; i < a.length; i++) a[i] = (i * 31 + 7) % 251; await app.vault.createBinary("attachments/big.bin", a.buffer); return await SY();`);
 		const bigSrv = mock.files.get("/Vault/attachments/big.bin");
-		check("upload: 5 MB file", !!bigSrv && bigSrv.data.length === big.length && bigSrv.data[123457] === big[123457]);
+		check("upload: 5 MB file", !!bigSrv && bigSrv.data.length === big.length && bigSrv.data[123457] === big[123457], {size: bigSrv?.data.length, log: bigLog.slice(-500)});
 
 		// --- 9. mass deletion guard
 		console.log("· 9. mass deletion guard");
@@ -212,9 +218,9 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 			return await Rd("Заметки/Привет мир.md");`);
 		check("trash: file restored", r11 === "юникод ✓", r11);
 
-		// --- 12. explorer badge and share link
-		console.log("· 12. explorer badge and share link");
-		const r12 = await run<{ pending: boolean; afterSync: boolean; notice: string }>(`
+		// --- 12. explorer badge
+		console.log("· 12. explorer badge");
+		const r12 = await run<{ pending: boolean; afterSync: boolean }>(`
 			app.workspace.leftSplit?.expand?.(); // phones keep the file list in a closed drawer
 			await sleep(600);
 			await W("Draft.md", "not synced yet");
@@ -225,20 +231,16 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 			await sleep(800);
 			const afterSync = !!el() && el().classList.contains("seafile-sync-pending");
 			if (app.isMobile) app.workspace.leftSplit?.collapse?.();
-			await P.copyShareLink(app.vault.getFileByPath("Draft.md"));
-			const n = [...document.querySelectorAll(".notice")].map((x) => x.textContent).filter((t) => t.includes("🔗")).pop() || "";
-			return { pending, afterSync, notice: n };`);
+			return { pending, afterSync };`);
 		check("explorer: pending dot until synced", r12.pending && !r12.afterSync, r12);
-		check("share link created", r12.notice.includes("https://cloud.example.com/f/"), r12.notice);
 
-		// --- 13. only some folders + a second library
-		console.log("· 13. only some folders + a second library");
-		await run(`P.settings.onlyFolders = "Work"; P.settings.extraLibraries = [{ local: "Team", repoId: "repo-1", repoName: "Notes", remote: "Team" }]; await P.saveSettings(); await W("attachments/new.txt", "x"); await W("Team/shared.md", "team"); return await SY();`);
+		// --- 13. only some folders
+		console.log("· 13. only some folders");
+		await run(`P.settings.onlyFolders = "Work"; await P.saveSettings(); await W("attachments/new.txt", "x"); return await SY();`);
 		check("only-folders: other folders not uploaded", !mock.files.has("/Vault/attachments/new.txt"));
-		check("second library: folder synced to its own place", text("/Team/shared.md") === "team" && !mock.files.has("/Vault/Team/shared.md"));
 		const kept = await run<boolean>(`return L().includes("attachments/pic.png");`);
 		check("only-folders: nothing deleted locally", kept);
-		await run(`P.settings.onlyFolders = ""; P.settings.extraLibraries = []; await P.saveSettings(); return await SY();`);
+		await run(`P.settings.onlyFolders = ""; await P.saveSettings(); return await SY();`);
 		check("only-folders off: catches up", text("/Vault/attachments/new.txt") === "x");
 
 		// --- 14. idle sync is quick
@@ -247,4 +249,14 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 		const idle = await run<string>(`return await SY();`);
 		check("idle sync: nothing to do", /up to date|актуально/.test(idle) && Date.now() - t0 < 5000, idle);
 
+		const guarded = await run<boolean>(`
+			const load = P.loadData;
+			try {
+				P.loadData = async () => ({ ...P.settings, extraLibraries: [{ local: "Team" }] });
+				await P.loadSettings();
+				return false;
+			} catch (e) {
+				return String(e).includes("legacy library mappings");
+			} finally { P.loadData = load; }`);
+		check("legacy mappings block sync before changing settings", guarded);
 }

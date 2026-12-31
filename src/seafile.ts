@@ -230,16 +230,6 @@ export class SeafileApi {
 		return parse<DirEntry[]>(res.text);
 	}
 
-	async dirExists(repo: string, absPath: string): Promise<boolean> {
-		try {
-			await this.listDir(repo, absPath);
-			return true;
-		} catch (e) {
-			if (e instanceof SeafileError && e.status === 404) return false;
-			throw e;
-		}
-	}
-
 	async mkdirs(repo: string, absPath: string): Promise<void> {
 		await this.call(`/api2/repos/${repo}/dir/?p=${encodeURIComponent(absPath)}`, {
 			method: "POST",
@@ -323,7 +313,7 @@ export class SeafileApi {
 		return { id: item.id, name: item.name };
 	}
 
-	// ---------- history, trash, share links (Seafile 7+; api/v2.1 accepts the same token)
+	// ---------- history and trash (Seafile 7+; api/v2.1 accepts the same token)
 
 	/** Versions of a file, newest first. */
 	async fileHistory(repo: string, absPath: string, page = 1, perPage = 50): Promise<{ items: FileVersion[]; more: boolean }> {
@@ -389,35 +379,6 @@ export class SeafileApi {
 		});
 	}
 
-	/** Existing share link for a path, or a new one (view-only, no expiry). */
-	async shareLink(repo: string, absPath: string): Promise<string> {
-		const q = `repo_id=${repo}&path=${encodeURIComponent(absPath)}`;
-		const existing = parse<{ link?: string; is_expired?: boolean }[]>((await this.call(`/api/v2.1/share-links/?${q}`)).text);
-		const ok = existing.find((l) => l.link && !l.is_expired);
-		if (ok?.link) return ok.link;
-		const res = await this.call("/api/v2.1/share-links/", {
-			method: "POST",
-			contentType: "application/json",
-			body: JSON.stringify({ repo_id: repo, path: absPath }),
-		});
-		const link = parse<{ link?: string }>(res.text).link;
-		if (!link) throw new SeafileError("Share link: unexpected server reply", res.status);
-		return link;
-	}
-
-	/** Small helper for profile files: upload text to an absolute path. */
-	async putText(repo: string, absPath: string, text: string): Promise<void> {
-		const i = absPath.lastIndexOf("/");
-		const dir = absPath.slice(0, i) || "/";
-		if (!(await this.dirExists(repo, dir))) await this.mkdirs(repo, dir);
-		const link = await this.uploadLink(repo, dir);
-		await this.uploadTo(link, dir, "", absPath.slice(i + 1), new TextEncoder().encode(text).buffer);
-	}
-
-	async getText(repo: string, absPath: string): Promise<string> {
-		return new TextDecoder().decode(await this.fetchUrl(await this.downloadLink(repo, absPath)));
-	}
-
 	async deleteFile(repo: string, absPath: string): Promise<void> {
 		await this.call(`/api2/repos/${repo}/file/?p=${encodeURIComponent(absPath)}`, { method: "DELETE" }, [200, 404]);
 	}
@@ -455,7 +416,7 @@ export class SeafileRemote implements RemoteFS {
 		return info.root;
 	}
 
-	async list(): Promise<{ files: RemoteEntry[]; dirs: string[] }> {
+	async list(initial = false): Promise<{ files: RemoteEntry[]; dirs: string[] }> {
 		const files: RemoteEntry[] = [];
 		const dirs: string[] = [];
 		const add = (e: DirEntry, parentAbs: string) => {
@@ -476,9 +437,11 @@ export class SeafileRemote implements RemoteFS {
 			entries = await this.api.listDir(this.repo, this.base, true);
 		} catch (e) {
 			if (e instanceof SeafileError && e.status === 404) {
-				// Base folder does not exist yet: create it so uploads have a parent.
-				if (this.api.readOnly) throw e;
-				if (this.base !== "/") await this.api.mkdirs(this.repo, this.base);
+				// Missing is not empty. Never infer deletions from a vanished sync root.
+				if (!initial || this.api.readOnly || this.base === "/") {
+					throw new SeafileError("Sync folder unavailable. Check the library and folder before syncing again.", 404);
+				}
+				await this.api.mkdirs(this.repo, this.base);
 				return { files, dirs };
 			}
 			entries = null; // fall back to walking
@@ -509,9 +472,9 @@ export class SeafileRemote implements RemoteFS {
 		return this.api.fetchUrl(link);
 	}
 
-	private async getUploadLink(force = false): Promise<string> {
+	private async getUploadLink(): Promise<string> {
 		// Upload tokens are reusable but expire; refresh every 20 minutes.
-		if (!force && this.uploadLinkCache && Date.now() - this.uploadLinkCache.at < 20 * 60 * 1000) return this.uploadLinkCache.url;
+		if (this.uploadLinkCache && Date.now() - this.uploadLinkCache.at < 20 * 60 * 1000) return this.uploadLinkCache.url;
 		const url = await this.api.uploadLink(this.repo, this.base);
 		this.uploadLinkCache = { url, at: Date.now() };
 		return url;
@@ -521,19 +484,12 @@ export class SeafileRemote implements RemoteFS {
 		const slash = path.lastIndexOf("/");
 		const relDir = slash >= 0 ? path.slice(0, slash) : "";
 		const name = path.slice(slash + 1);
-		let attempt = 0;
-		while (true) {
-			try {
-				const link = await this.getUploadLink(attempt > 0);
-				const r = await this.api.uploadTo(link, this.base, relDir, name, data);
-				if (r.name && r.name !== name) {
-					throw new Error(`Server stored "${path}" as "${r.name}" (server too old for replace=1?)`);
-				}
-				return r.id;
-			} catch (e) {
-				if (attempt++ >= 1 || !(e instanceof SeafileError)) throw e;
-			}
-		}
+		// A failed response might follow a committed upload. Reconcile on retry
+		// instead of blindly repeating a replace against a newer file.
+		const link = await this.getUploadLink();
+		const r = await this.api.uploadTo(link, this.base, relDir, name, data);
+		if (r.name && r.name !== name) throw new Error(`Server stored "${path}" as "${r.name}"`);
+		return r.id;
 	}
 
 	async deleteFile(path: string): Promise<void> {

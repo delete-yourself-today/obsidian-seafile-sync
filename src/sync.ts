@@ -1,6 +1,5 @@
 import { merge3 } from "./merge";
 import { BaseStore, FileState, LocalEntry, LocalFS, RemoteEntry, RemoteFS, SyncOptions, SyncResult, SyncState } from "./types";
-import { isExcalidraw, mergeExcalidraw } from "./excalidraw";
 import { extOf, formatConflictName, fromText, looksLikeText, parentDirs, pool, sha256, toText } from "./util";
 
 export function emptyState(target: string): SyncState {
@@ -37,7 +36,7 @@ export class SyncEngine {
 	private canMerge(path: string): boolean {
 		// Excalidraw drawings are markdown wrapping one compressed JSON line: a line merge could
 		// mix two drawings, so concurrent edits keep both versions instead.
-		if (isExcalidraw(path)) return false;
+		if (/\.excalidraw(\.md)?$/i.test(path)) return false;
 		return this.opt.mergeExtensions.includes(extOf(path));
 	}
 
@@ -154,7 +153,7 @@ export class SyncEngine {
 		}
 
 		// ---- 2. Remote scan
-		const rem = await this.remote.list();
+		const rem = await this.remote.list(!state.lastSync && !Object.keys(state.files).length && !state.dirs.length);
 		const allRemotePaths = rem.files.map((f) => f.path).concat(rem.dirs);
 		const R = new Map<string, RemoteEntry>();
 		const lowerSeen = new Map<string, string>();
@@ -238,7 +237,7 @@ export class SyncEngine {
 				}
 			} else if (answer === "skip") {
 				opt.log(`deletions postponed (${delL.length + delR.length} files)`);
-				this.retryNeeded = true; // ask again next time, even if nothing else changes
+				res.postponed = true; // No automatic fast retry for a user decision.
 				for (let i = actions.length - 1; i >= 0; i--) if (actions[i].k === "delLocal" || actions[i].k === "delRemote") actions.splice(i, 1);
 			}
 		}
@@ -257,6 +256,8 @@ export class SyncEngine {
 			try {
 				await this.exec(a, res);
 			} catch (e) {
+				const status = (e as { status?: number }).status;
+				if (status === 408 || status === 429 || (status && status >= 500) || /network|timed out|ECONN|failed to fetch/i.test(String(e))) res.transient = true;
 				const msg = `${a.path}: ${(e as Error).message || e}`;
 				res.errors.push(msg);
 				opt.log("ERROR " + msg);
@@ -279,7 +280,7 @@ export class SyncEngine {
 		// ---- 6. Folders
 		if (opt.syncEmptyDirs && !opt.readOnly) {
 			try {
-				await this.syncDirs(Ld, Rd, allRemotePaths, res);
+				await this.syncDirs(Ld, Rd, allRemotePaths);
 			} catch (e) {
 				res.errors.push(`folders: ${(e as Error).message}`);
 				opt.log(`ERROR folders: ${(e as Error).message}`);
@@ -288,7 +289,9 @@ export class SyncEngine {
 
 		// ---- 7. Finish
 		// The pre-listing token is only valid if we did not change the library ourselves.
-		state.changeToken = this.remoteModified || this.retryNeeded || res.errors.length ? null : tokenBefore;
+		res.retry = this.retryNeeded;
+		res.deferred = !!res.postponed || this.retryNeeded;
+		state.changeToken = this.remoteModified || res.deferred || res.errors.length ? null : tokenBefore;
 		state.lastSync = Date.now();
 		state.filterKey = opt.filterKey;
 		await opt.saveState(state);
@@ -331,6 +334,11 @@ export class SyncEngine {
 				// Someone may have uploaded a newer version after we listed the server:
 				// never overwrite it blindly, resolve it as a conflict instead.
 				const cur = await this.remote.stat(a.path);
+				if (cur === null && a.expectRemote !== null) {
+					this.retryNeeded = true;
+					opt.log("Server file disappeared during sync: " + a.path);
+					return;
+				}
 				if (cur !== null && cur !== a.expectRemote) {
 					opt.log(`${a.path}: changed on server during sync → resolving as conflict`);
 					const r: RemoteEntry = { path: a.path, id: cur, size: 0, mtime: Date.now() };
@@ -424,26 +432,6 @@ export class SyncEngine {
 		let strategy = opt.conflict;
 		if (strategy === "newer") strategy = lst.mtime >= a.r.mtime ? "local" : "remote";
 
-		if (strategy === "merge" && isExcalidraw(a.path) && looksLikeText(ldata) && looksLikeText(rdata)) {
-			// Drawings: merge element by element (no common ancestor needed).
-			const merged = mergeExcalidraw(a.path, toText(ldata), toText(rdata));
-			if (merged !== null) {
-				const mdata = fromText(merged);
-				if (!(await this.remoteIs(a.path, a.r.id))) return;
-				if (!(await this.safeLocalWrite(a.path, mdata, lhash))) {
-					this.retryNeeded = true;
-					return;
-				}
-				const rid = await this.guardedUpload(a.path, mdata, a.r.id);
-				if (rid === null) return;
-				await this.record(a.path, mdata, await sha256(mdata), rid);
-				res.merged++;
-				opt.log(`⇄ merged drawing ${a.path}`);
-				return;
-			}
-			strategy = "keep-both";
-		}
-
 		if (strategy === "merge") {
 			if (a.prev && this.canMerge(a.path) && looksLikeText(ldata) && looksLikeText(rdata)) {
 				const base = await this.bases.get(a.prev.lh);
@@ -497,6 +485,7 @@ export class SyncEngine {
 		const now = new Date();
 		if (localNewer) {
 			const copy = formatConflictName(a.path, "server", now);
+			if (!(await this.remoteIs(copy, null))) return;
 			if (!(await this.safeLocalWrite(copy, rdata, null))) throw new Error(`cannot create ${copy}`);
 			const ridCopy = await this.remote.upload(copy, rdata);
 			this.remoteModified = true;
@@ -506,6 +495,7 @@ export class SyncEngine {
 			opt.log(`⚠ conflict ${a.path}: server version saved as ${copy}`);
 		} else {
 			const copy = formatConflictName(a.path, opt.deviceName, now);
+			if (!(await this.remoteIs(copy, null))) return;
 			if (!(await this.safeLocalWrite(copy, ldata, null))) throw new Error(`cannot create ${copy}`);
 			const ridCopy = await this.remote.upload(copy, ldata);
 			this.remoteModified = true;
@@ -517,7 +507,7 @@ export class SyncEngine {
 		res.conflicts++;
 	}
 
-	private async syncDirs(Ld: Set<string>, Rd: Set<string>, allRemotePaths: string[], res: SyncResult): Promise<void> {
+	private async syncDirs(Ld: Set<string>, Rd: Set<string>, allRemotePaths: string[]): Promise<void> {
 		const { state, opt } = this;
 		const Sd = new Set(state.dirs);
 		const final = new Set<string>();
@@ -575,6 +565,5 @@ export class SyncEngine {
 		// Folders that hold synced files exist on both sides too.
 		for (const p of Object.keys(state.files)) for (const d of parentDirs(p)) if (!opt.isIgnored(d, true)) final.add(d);
 		state.dirs = [...final].sort();
-		void res;
 	}
 }

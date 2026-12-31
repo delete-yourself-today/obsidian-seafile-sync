@@ -36,7 +36,7 @@ export interface LocalFS {
 export interface RemoteFS {
 	/** Unlock if needed and fetch the library change token before any remote I/O. */
 	prepare(): Promise<string | null>;
-	list(): Promise<{ files: RemoteEntry[]; dirs: string[] }>;
+	list(initial: boolean): Promise<{ files: RemoteEntry[]; dirs: string[] }>;
 	/** Current object id of a file, or null if it does not exist. */
 	stat(path: string): Promise<string | null>;
 	download(path: string): Promise<ArrayBuffer>;
@@ -103,5 +103,8 @@ export interface SyncResult {
 	conflicts: number;
 	errors: string[];
 	skipped: boolean; // nothing to do / short-circuited
-	aborted?: string;
+	deferred?: boolean;
+	retry?: boolean;
+	transient?: boolean;
+	postponed?: boolean;
 }

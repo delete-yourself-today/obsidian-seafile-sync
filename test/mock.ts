@@ -28,7 +28,6 @@ export class MockSeafile {
 	history = new Map<string, { commit: string; time: number; data: Uint8Array; op: string }[]>();
 	/** Deleted files and folders (for the trash API). */
 	trashed: { path: string; isDir: boolean; time: number; commit: string; data?: Uint8Array; files?: [string, Uint8Array][] }[] = [];
-	shareLinks = new Map<string, string>();
 	private commitSeq = 0;
 
 	private remember(abs: string, data: Uint8Array, op: string) {
@@ -121,17 +120,6 @@ export class MockSeafile {
 			this.touch();
 			return resp(200, '{"success":true}');
 		}
-		if (u.pathname === "/api/v2.1/share-links/") {
-			if (m === "GET") {
-				const l = this.shareLinks.get(u.searchParams.get("path")!);
-				return resp(200, JSON.stringify(l ? [{ link: l, is_expired: false }] : []));
-			}
-			const j = JSON.parse(req.body as string) as { path: string };
-			const link = `https://cloud.example.com/f/${(this.shareLinks.size + 1).toString(16).padStart(8, "0")}a1b2c3d4/`;
-			this.shareLinks.set(j.path, link);
-			return resp(200, JSON.stringify({ link, path: j.path }));
-		}
-
 		if (u.pathname === "/api2/auth-token/") {
 			const f = new URLSearchParams(req.body as string);
 			return f.get("password") === "pw" ? resp(200, '{"token":"T"}') : resp(400, '{"non_field_errors":["bad"]}');

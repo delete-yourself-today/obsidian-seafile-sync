@@ -22,10 +22,6 @@
 .seafile-sync-ctx { color: var(--text-muted); }
 .seafile-sync-diff-legend .seafile-sync-del, .seafile-sync-diff-legend .seafile-sync-add { padding: 0 6px; border-radius: var(--radius-s); }
 
-/* settings: extra libraries */
-.seafile-sync-extra .setting-item-control { flex: 1 1 100%; justify-content: flex-start; }
-.seafile-sync-extra-list { width: 100%; }
-.seafile-sync-extra-list .setting-item { padding: 4px 0; }
 
 /* file explorer badges */
 /* shown before the name, so long names can't hide them */
@@ -33,9 +29,6 @@ body.seafile-sync-badges .nav-file-title.seafile-sync-pending .nav-file-title-co
 	content: "●"; color: var(--color-orange); font-size: 0.7em; margin-right: 6px; vertical-align: middle;
 }
 body.seafile-sync-badges .nav-file-title[data-path*=" (conflict "] .nav-file-title-content::before { content: "⚠️"; font-size: 0.85em; margin-right: 5px; }
-.seafile-sync-extra-add { flex-wrap: wrap; gap: 8px; }
-.seafile-sync-extra-add .setting-item-control { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
-.seafile-sync-extra-add .setting-item-control input[type="text"] { width: 12em; }
 .seafile-sync-warn { color: var(--text-warning); }
 .seafile-sync-conflict-row .setting-item-control { flex-wrap: wrap; justify-content: flex-end; }
 

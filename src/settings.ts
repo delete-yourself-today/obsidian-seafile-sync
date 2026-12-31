@@ -43,19 +43,10 @@ export interface Settings {
 	syncOther: boolean;
 	/** Only these vault folders are synced on this device (one per line; empty = all). */
 	onlyFolders: string;
-	/** Vault folders synced with other libraries / folders. */
-	extraLibraries: ExtraLibrary[];
 	notifications: boolean;
 	/** Ask the server "anything new?" every N seconds while the app is open (0 = off). */
 	pollSeconds: number;
 	explorerBadges: boolean;
-}
-
-export interface ExtraLibrary {
-	local: string;
-	repoId: string;
-	repoName: string;
-	remote: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -94,13 +85,11 @@ export const DEFAULT_SETTINGS: Settings = {
 	syncPdf: true,
 	syncOther: true,
 	onlyFolders: "",
-	extraLibraries: [],
 	notifications: true,
 	pollSeconds: 30,
 	explorerBadges: true,
 };
 
-export const FUNDING_URL = "https://boosty.to/grispy/donate";
 
 /** Inline English / Russian text, chosen by Obsidian's interface language. */
 function L(en: string, ru: string): string {
@@ -118,7 +107,6 @@ export class SeafileSettingTab extends PluginSettingTab {
 	private otp = "";
 	private pastedToken = "";
 	private libraries: { id: string; label: string }[] | null = null;
-	private draft: ExtraLibrary = { local: "", repoId: "", repoName: "", remote: "" };
 
 	private async loadLibraries() {
 		try {
@@ -150,7 +138,6 @@ export class SeafileSettingTab extends PluginSettingTab {
 		else s[key] = typeof value === "string" && key !== "ignore" ? value.trim() : value;
 		if (key === "concurrency") this.plugin.settings.concurrency = Math.min(16, Math.max(1, Number(value) || 1));
 		await this.plugin.saveSettings();
-		if (key === "intervalMinutes" || key === "pollSeconds") this.plugin.restartTimers();
 		if (key === "explorerBadges") this.plugin.refreshBadges();
 		if (key === "autoSync") this.plugin.setStatus(this.plugin.settings.paused ? "paused" : "idle");
 		if (key === "syncConfigDir") this.refreshDomState();
@@ -318,7 +305,7 @@ export class SeafileSettingTab extends PluginSettingTab {
 					},
 					{
 						name: L("Folder inside the library", "Папка внутри библиотеки"),
-						desc: L("Leave empty to sync the whole library. Created if missing. Example: Obsidian/My vault", "Пусто — вся библиотека. Создаётся, если её нет. Пример: Obsidian/Мои заметки"),
+						desc: L("Leave empty to sync the whole library. Created on the first two-way sync if missing. Example: Obsidian/My vault", "Пусто — вся библиотека. Создаётся при первой двусторонней синхронизации, если её нет. Пример: Obsidian/Мои заметки"),
 						control: { type: "text", key: "remoteFolder", placeholder: "Obsidian/My vault" },
 					},
 					{
@@ -477,89 +464,6 @@ export class SeafileSettingTab extends PluginSettingTab {
 				],
 			},
 
-			// ------------------------------------------------ more libraries
-			{
-				type: "group",
-				heading: L("More libraries", "Другие библиотеки"),
-				items: [
-					{
-						name: L("Sync a vault folder with another library", "Синхронизировать папку хранилища с другой библиотекой"),
-						desc: L(
-							"For example a shared team library in a “Team” folder. That folder is then left out of the main sync. Encrypted libraries are not supported here.",
-							"Например, общую библиотеку команды в папку «Команда». Эта папка тогда исключается из основной синхронизации. Зашифрованные библиотеки здесь не поддерживаются."
-						),
-					},
-					{
-						name: "",
-						render: (setting: Setting) => {
-							setting.settingEl.addClass("seafile-sync-extra");
-							setting.infoEl.remove();
-							const box = setting.controlEl.createDiv({ cls: "seafile-sync-extra-list" });
-							if (!s.extraLibraries.length) box.createDiv({ cls: "seafile-sync-muted", text: L("None yet.", "Пока нет.") });
-							s.extraLibraries.forEach((x, i) => {
-								new Setting(box)
-									.setName(`📁 ${x.local}  ⇄  ☁️ ${x.repoName || x.repoId}${x.remote ? " / " + x.remote : ""}`)
-									.addExtraButton((b) =>
-										b
-											.setIcon("trash-2")
-											.setTooltip(L("Stop syncing (files stay)", "Перестать синхронизировать (файлы останутся)"))
-											.onClick(async () => {
-												s.extraLibraries.splice(i, 1);
-												await p.saveSettings();
-												this.rerender();
-											})
-									);
-							});
-						},
-					},
-					{
-						name: L("Add", "Добавить"),
-						desc: L("Vault folder, library and (optionally) a folder in it.", "Папка хранилища, библиотека и (необязательно) папка в ней."),
-						render: (setting: Setting) => {
-							setting.settingEl.addClass("seafile-sync-extra-add");
-							setting.addText((tx) => tx.setPlaceholder(L("Vault folder", "Папка хранилища")).setValue(this.draft.local).onChange((v) => (this.draft.local = v.trim())));
-							setting.addDropdown((d) => {
-								d.addOption("", L("Library…", "Библиотека…"));
-								for (const l of this.libraries ?? []) d.addOption(l.id, l.label);
-								d.setValue(this.draft.repoId);
-								d.onChange((v) => {
-									this.draft.repoId = v;
-									this.draft.repoName = (d.selectEl.selectedOptions[0]?.text ?? "").replace(/ 🔒| \(read-only\)/g, "");
-								});
-							});
-							setting.addText((tx) => tx.setPlaceholder(L("Folder in library", "Папка в библиотеке")).setValue(this.draft.remote).onChange((v) => (this.draft.remote = v.trim())));
-							if (!this.libraries)
-								setting.addButton((b) => b.setButtonText(L("Load libraries", "Загрузить список")).onClick(() => void this.loadLibraries()));
-							setting.addButton((b) =>
-								b
-									.setButtonText(L("Add", "Добавить"))
-									.setCta()
-									.onClick(async () => {
-										const local = this.draft.local.replace(/^\/+|\/+$/g, "");
-										if (!local || !this.draft.repoId) {
-											new Notice(L("Choose a vault folder and a library.", "Укажите папку хранилища и библиотеку."));
-											return;
-										}
-										if (local === cfg || local.startsWith(cfg + "/")) {
-											new Notice(L("The settings folder can't be used here.", "Папку настроек использовать нельзя."));
-											return;
-										}
-										const clash = s.extraLibraries.some((x) => x.local === local || x.local.startsWith(local + "/") || local.startsWith(x.local + "/"));
-										if (clash) {
-											new Notice(L("This folder is already synced with another library.", "Эта папка уже синхронизируется с другой библиотекой."));
-											return;
-										}
-										s.extraLibraries.push({ ...this.draft, local });
-										this.draft = { local: "", repoId: "", repoName: "", remote: "" };
-										await p.saveSettings();
-										this.rerender();
-									})
-							);
-						},
-					},
-				],
-			},
-
 			// ------------------------------------------------ tools
 			{
 				type: "group",
@@ -597,22 +501,6 @@ export class SeafileSettingTab extends PluginSettingTab {
 						desc: L("From the Seafile trash of the main library.", "Из корзины Seafile основной библиотеки."),
 						render: (setting: Setting) => {
 							setting.addButton((b) => b.setButtonText(L("Open trash", "Открыть корзину")).onClick(() => new TrashModal(this.app, p).open()));
-						},
-					},
-					{
-						name: L("📱 Settings of this device", "📱 Настройки этого устройства"),
-						desc: L(
-							"Every device keeps its own settings. Save them to the server to copy them to a new device (login and library are not copied).",
-							"У каждого устройства свои настройки. Сохраните их на сервер, чтобы скопировать на новое устройство (вход и библиотека не копируются)."
-						),
-						render: (setting: Setting) => {
-							setting.addButton((b) => b.setButtonText(L("Save to server", "Сохранить на сервер")).onClick(() => void p.saveProfile()));
-							setting.addButton((b) =>
-								b.setButtonText(L("Copy from a device…", "Скопировать с устройства…")).onClick(async () => {
-									await p.loadProfile();
-									this.rerender();
-								})
-							);
 						},
 					},
 					{
@@ -707,18 +595,6 @@ export class SeafileSettingTab extends PluginSettingTab {
 								},
 							},
 						],
-					},
-				],
-			},
-
-			// ------------------------------------------------ support
-			{
-				type: "group",
-				items: [
-					{
-						name: L("☕ Support development", "☕ Поддержать разработку"),
-						desc: L("If the plugin saves you time, you can buy the author a coffee on Boosty.", "Если плагин экономит вам время, можно угостить автора кофе на Boosty."),
-						action: () => window.open(FUNDING_URL),
 					},
 				],
 			},

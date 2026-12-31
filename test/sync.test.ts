@@ -1,14 +1,11 @@
+import { checkScheduler } from "./scheduler";
 import { checkNotifications } from "./notifications";
 import { loadSnapshot, saveSnapshot } from "../src/state";
 import { merge3 } from "../src/merge";
-import { isExcalidraw } from "../src/excalidraw";
-import { compressToBase64, decompressFromBase64 } from "lz-string";
 import { SeafileApi, SeafileRemote } from "../src/seafile";
 import { emptyState, SyncEngine } from "../src/sync";
 import { ConflictStrategy, SyncState } from "../src/types";
 import { formatConflictName, globToRegExp, parseConflictName } from "../src/util";
-import { PrefixLocal } from "../src/prefix";
-import { LocalFS } from "../src/types";
 import { MemBases, MemLocal, MockSeafile } from "./mock";
 
 let failures = 0;
@@ -31,7 +28,6 @@ class Device {
 	maxFileSize = 0;
 	readOnly = false;
 	threshold = 5;
-	view: LocalFS | null = null;
 	constructor(public name: string, public server: MockSeafile, public conflict: ConflictStrategy = "merge", public folder = "Vault", public ignore: string[] = []) {}
 
 	async sync() {
@@ -45,7 +41,7 @@ class Device {
 		const remote = new SeafileRemote(api, this.server.repo, this.folder);
 		const res = new RegExpList(this.ignore);
 		const self = this;
-		const eng = new SyncEngine(this.view ?? this.local, remote, this.bases, this.state, {
+		const eng = new SyncEngine(this.local, remote, this.bases, this.state, {
 			conflict: this.conflict,
 			deviceName: this.name,
 			mergeExtensions: ["md", "txt"],
@@ -81,6 +77,7 @@ class RegExpList {
 }
 
 async function main() {
+	checkScheduler(check);
 	await checkNotifications(check);
 	// ---------------- merge3
 	check("merge: disjoint edits", merge3("a\nb\nc\nd\ne", "A\nb\nc\nd\ne", "a\nb\nc\nd\nE") === "A\nb\nc\nd\nE");
@@ -120,6 +117,24 @@ async function main() {
 		server.put("/Main/live.md", "remote");
 		await phone.sync();
 		check("regular sync still checks the remote", phone.local.text("live.md") === "remote");
+	}
+
+	{
+		const server = new MockSeafile();
+		const phone = new Device("phone", server, "merge", "Main");
+		server.put("/Main/note.md", "original");
+		await phone.sync();
+		server.put("/Moved/note.md", "original");
+		server.remove("/Main/note.md");
+		server.dirs.delete("/Main");
+		const before = server.requests.length;
+		let stopped = false;
+		try { await phone.sync(); } catch (e) { stopped = String(e).includes("Sync folder unavailable"); }
+		check("missing root stops without a deletion plan", stopped && phone.asked === 0 && phone.local.text("note.md") === "original");
+		check("missing root causes no server writes", server.requests.slice(before).every(r => r.startsWith("GET ")) && !server.dirs.has("/Main"));
+		server.put("/Main/note.md", "restored");
+		await phone.sync();
+		check("restored folder resumes from saved history", phone.local.text("note.md") === "restored");
 	}
 
 	// ---------------- API: login, libraries
@@ -174,7 +189,7 @@ async function main() {
 		const api = new SeafileApi(server.http, "https://seaf.test/", "T", false, true);
 		let blocked = 0;
 		try { await api.deleteFile(server.repo, "/Main/a.md"); } catch { blocked++; }
-		try { await api.putText(server.repo, "/Main/profile.json", "test"); } catch { blocked++; }
+		try { await api.mkdirs(server.repo, "/Main/local"); } catch { blocked++; }
 		check("manual writes blocked", blocked === 2);
 		check("no writes in download only", writes === 0);
 	}
@@ -298,7 +313,8 @@ async function main() {
 	await B.sync();
 	for (let i = 0; i < 8; i++) A.local.files.delete(`bulk/${i}.md`);
 	A.deleteAnswer = "skip";
-	await A.sync();
+	const postponed = await A.sync();
+	check("postponed deletions are pending without automatic retry", !!postponed.deferred && !postponed.retry);
 	check("guard asked", A.asked === 1);
 	check("guard skip keeps remote", server.get("/Vault/bulk/3.md") === "x3");
 	await A.sync();
@@ -453,53 +469,17 @@ async function main() {
 		check("re-enabled type downloads, server intact", S2.get("/Vault/pic.png") === "PNG" && Q.local.text("pic.png") === "PNG", { srv: S2.get("/Vault/pic.png"), loc: Q.local.text("pic.png"), log: Q.logs.slice(-6) });
 	}
 
-	// ---------------- Excalidraw: element-level merge
+	// Drawings are opaque even with the default Markdown merge strategy.
 	{
-		type E = { id: string; type: string; version: number; versionNonce: number; isDeleted?: boolean; x?: number; text?: string; originalText?: string };
-		const draw = (els: E[]) => {
-			const texts = els.filter((e) => e.type === "text" && !e.isDeleted).map((e) => `${e.text} ^${e.id}`).join("\n\n");
-			const c = compressToBase64(JSON.stringify({ type: "excalidraw", version: 2, source: "test", elements: els, appState: {}, files: {} }));
-			const chunks = c.match(/.{1,256}/g)!.join("\n\n");
-			return `---\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n---\n==⚠  Switch to EXCALIDRAW VIEW ⚠==\n\n\n# Excalidraw Data\n\n## Text Elements\n${texts}\n\n%%\n## Drawing\n\`\`\`compressed-json\n${chunks}\n\`\`\`\n%%`;
-		};
-		const scene = (md: string | undefined) => {
-			const m = /```compressed-json\n([\s\S]*?)\n```/.exec(md ?? "");
-			return m ? (JSON.parse(decompressFromBase64(m[1].replace(/\n/g, ""))) as { elements: E[] }).elements : [];
-		};
-		const r1: E = { id: "r1", type: "rectangle", version: 2, versionNonce: 10, x: 0 };
-		const t1: E = { id: "t1", type: "text", version: 2, versionNonce: 11, text: "Hello", originalText: "Hello" };
-		const S5 = new MockSeafile();
-		const X = new Device("PC", S5);
-		const Y = new Device("Phone", S5);
-		X.local.set("Plan.excalidraw.md", draw([r1, t1]));
-		await X.sync();
-		await Y.sync();
-		// PC moves the rectangle and adds a text; the phone adds an ellipse and deletes "Hello".
-		X.local.set("Plan.excalidraw.md", draw([{ ...r1, version: 3, versionNonce: 20, x: 50 }, t1, { id: "t2", type: "text", version: 1, versionNonce: 21, text: "From PC", originalText: "From PC" }]));
-		Y.local.set("Plan.excalidraw.md", draw([r1, { ...t1, version: 3, versionNonce: 30, isDeleted: true }, { id: "e3", type: "ellipse", version: 1, versionNonce: 31 }]));
-		await X.sync();
-		const r = await Y.sync();
-		const merged = Y.local.text("Plan.excalidraw.md");
-		const els = scene(merged);
-		const byId = (id: string) => els.find((e) => e.id === id);
-		check("excalidraw: merged, no conflict copy", r.merged === 1 && ![...Y.local.files.keys()].some((k) => k.includes("(conflict ")), r);
-		check("excalidraw: both devices' new elements kept", !!byId("t2") && !!byId("e3"), els.map((e) => e.id));
-		check("excalidraw: newer edit of an element wins", byId("r1")?.x === 50 && byId("r1")?.version === 3);
-		check("excalidraw: deletion carried over", byId("t1")?.isDeleted === true);
-		check("excalidraw: text section matches the drawing", !!merged && merged.includes("From PC ^t2") && !merged.includes("Hello ^t1"), merged?.slice(0, 300));
-		check("excalidraw: same file on server", S5.get("/Vault/Plan.excalidraw.md") === merged);
-		await X.sync();
-		check("excalidraw: other device gets the merge", X.local.text("Plan.excalidraw.md") === merged);
-		// Unreadable drawing → both versions kept.
-		X.local.set("Bad.excalidraw.md", "## Drawing\n```compressed-json\n!!!\n```\nA");
-		await X.sync();
-		await Y.sync();
-		X.local.set("Bad.excalidraw.md", "## Drawing\n```compressed-json\n!!!\n```\nB");
-		Y.local.set("Bad.excalidraw.md", "## Drawing\n```compressed-json\n!!!\n```\nC");
-		await X.sync();
-		await Y.sync();
-		check("excalidraw: unreadable → both versions kept", [...Y.local.files.keys()].some((k) => k.startsWith("Bad") && k.includes("(conflict ")), [...Y.local.files.keys()]);
-		check("isExcalidraw", isExcalidraw("a/b.excalidraw.md") && isExcalidraw("x.excalidraw") && !isExcalidraw("note.md"));
+		const server = new MockSeafile();
+		const phone = new Device("Phone", server);
+		const path = "Plan.excalidraw.md";
+		server.put("/Vault/" + path, "a\nb\nc");
+		await phone.sync();
+		phone.local.set(path, "local\nb\nc");
+		server.put("/Vault/" + path, "a\nb\nremote");
+		const result = await phone.sync();
+		check("drawing conflicts preserve both original files", result.conflicts === 1 && result.merged === 0 && phone.local.files.size === 2);
 	}
 
 	// ---------------- server that fails file/detail for emoji names
@@ -538,27 +518,6 @@ async function main() {
 		check("not a conflict name", parseConflictName("dir/note.md") === null);
 	}
 
-	// ---------------- extra library: a vault folder synced to another place
-	{
-		const S3 = new MockSeafile();
-		const W = new Device("PC", S3, "merge", "Other");
-		W.local.set("main.md", "main vault note");
-		W.local.set("Work/plan.md", "plan");
-		W.local.set("Work/sub/x.md", "x");
-		W.view = new PrefixLocal(W.local, "Work");
-		const r = await W.sync();
-		check("prefix: only folder uploaded", r.uploaded === 2 && S3.get("/Other/plan.md") === "plan" && S3.get("/Other/sub/x.md") === "x" && !S3.get("/Other/main.md"), r);
-		const W2 = new Device("Phone", S3, "merge", "Other");
-		W2.local.set("unrelated.md", "u");
-		W2.view = new PrefixLocal(W2.local, "Team");
-		await W2.sync();
-		check("prefix: downloaded into folder", W2.local.text("Team/plan.md") === "plan" && W2.local.text("Team/sub/x.md") === "x" && W2.local.text("unrelated.md") === "u");
-		W2.local.files.delete("Team/plan.md");
-		await W2.sync();
-		await W.sync();
-		check("prefix: delete propagates, outside untouched", !W.local.text("Work/plan.md") && W.local.text("main.md") === "main vault note");
-	}
-
 	// ---------------- saved without changes: recorded mtime is refreshed (no endless "not synced")
 	{
 		const S5 = new MockSeafile();
@@ -594,7 +553,7 @@ async function main() {
 		check("pull: file absent locally", (await (await A6.engine()).pullFile("only-server.md")) === "pulled" && A6.local.text("only-server.md") === "fresh");
 	}
 
-	// ---------------- history, trash, share links
+	// ---------------- history and trash
 	{
 		const S4 = new MockSeafile();
 		const api = new SeafileApi(S4.http, "https://seaf.test", "T");
@@ -609,9 +568,6 @@ async function main() {
 		check("trash lists deleted file", tr.items.length === 1 && tr.items[0].path === "/V/h.md" && !tr.items[0].isDir, tr);
 		await api.revert(S4.repo, tr.items[0].path, tr.items[0].commitId, false);
 		check("trash restore", S4.get("/V/h.md") === "two");
-		const l1 = await api.shareLink(S4.repo, "/V/h.md");
-		const l2 = await api.shareLink(S4.repo, "/V/h.md");
-		check("share link reused", l1 === l2 && l1.startsWith("https://"), [l1, l2]);
 	}
 
 	console.log(`\n${passes} passed, ${failures} failed`);

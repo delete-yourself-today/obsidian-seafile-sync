@@ -9,6 +9,12 @@ Personal fork of [Seafile Vault Sync](https://github.com/grissspy/obsidian-seafi
 3. Sign in to your Seafile server. Set the folder relative to the library and select the library. Check both before starting sync.
 4. Run **Sync now** and keep Obsidian open until it finishes. Verify notes and attachments before enabling writes.
 
+## Upgrading from 1.5.1
+
+Each vault syncs with one library and an optional subfolder. Existing single-library settings and sync history carry over. If a vault has extra mappings, the plugin stops before syncing. Use 1.5.1 to move those folders into separate vaults before removing their mappings.
+
+Settings profiles, public link creation and donation links have been removed. Drawing files still sync. With the default conflict policy, concurrent Excalidraw edits use conflict copies instead of automatic merging.
+
 ## Fork behavior
 
 - **Download only** starts enabled. It downloads missing files and updates previously synced, unchanged files. Local edits stay local. Local deletions download again and remote deletions leave a local copy. Start with an empty vault to establish the baseline. Use a read-only library share for server-enforced protection.
@@ -16,6 +22,8 @@ Personal fork of [Seafile Vault Sync](https://github.com/grissspy/obsidian-seafi
 - Empty folder sync starts off. The plugin never issues recursive server folder deletes. Empty directories can remain after a rename or deletion.
 - This plugin excludes its own directory, even when settings sync is enabled. BRAT manages updates. The plugin ID differs from upstream.
 - The engine rechecks local bytes after transfers, recovers interrupted state replacements, and stops on unreadable state. Remote version checks and writes are separate requests. Let one device finish before editing the same note elsewhere.
+- A missing remote subfolder stops an established sync before any deletions. Only an initial two-way sync can create it.
+- Temporary failures trigger a fresh sync after 10, 20, 40 and 80 seconds. Postponed deletions stay pending.
 
 ## Live library updates
 

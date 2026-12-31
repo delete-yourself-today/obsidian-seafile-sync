@@ -158,7 +158,7 @@ async function screenshots(page: Cdp, run: <T = unknown>(b: string) => Promise<T
 			const sp = popout ? await Cdp.connect(popout) : page;
 			await sp.send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 6000, deviceScaleFactor: 2, mobile: false });
 			await new Promise((r) => setTimeout(r, 1000));
-			// Two pictures: the first three groups, and "More libraries" + "Tools".
+			// Two pictures: the first three groups, and "Tools" + "Conflicts and safety".
 			const parts = await sp.eval<Rect[]>(`
 				const c = [...document.querySelectorAll(".vertical-tab-content")].pop();
 				c.style.maxHeight = "none"; c.style.overflow = "visible";

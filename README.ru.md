@@ -1,3 +1,5 @@
+> Документация исходного проекта. О возможностях этой версии см. [README](README.md).
+
 <div align="center">
 
 # ☁️ Seafile Vault Sync
@@ -168,8 +170,4 @@ npm run build
 
 Выпуск версии: `npm version patch && git push --follow-tags`, остальное сделает GitHub Actions. Код: `src/sync.ts` — алгоритм, `src/seafile.ts` — клиент API, `src/merge.ts` — трёхстороннее слияние, `src/local.ts` — работа с хранилищем, `src/ui.ts` — окна, `src/main.ts` — плагин.
 
-## ☕ Поддержать
-
-Если плагин экономит вам время, можно поддержать разработку на [Boosty](https://boosty.to/grispy/donate). Ошибки и идеи — в [Issues](https://github.com/grissspy/obsidian-seafile-sync/issues).
-
-Лицензия: [MIT](LICENSE).
+[MIT](LICENSE)

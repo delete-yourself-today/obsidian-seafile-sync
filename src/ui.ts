@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Setting, SuggestModal, TFile } from "obsidian";
+import { App, Modal, Notice, Setting, TFile } from "obsidian";
 import { t } from "./i18n";
 import { fmt } from "./time";
 import type SeafileSyncPlugin from "./main";
@@ -201,17 +201,17 @@ export class TrashModal extends Modal {
 			new Notice(t("trashNoMore"));
 			return;
 		}
-		const targets = this.plugin.targets();
+		const repo = this.plugin.settings.repoId;
 		this.listEl.setText(t("loading"));
 		try {
 			const api = this.plugin.api();
 			// Fetch pages until we have something relevant (the trash may be full of other folders).
 			let added = 0;
 			for (let i = 0; i < 5 && this.cursor !== null && added < 30; i++) {
-				const r = await api.trash(targets[0].repoId, this.cursor);
+				const r = await api.trash(repo, this.cursor);
 				this.cursor = r.cursor;
 				for (const it of r.items) {
-					if (!this.plugin.trashRelevant(targets[0].repoId, it.path)) continue;
+					if (!this.plugin.trashRelevant(repo, it.path)) continue;
 					if (this.items.some((x) => x.path === it.path && x.commitId === it.commitId)) continue;
 					this.items.push(it);
 					added++;
@@ -247,7 +247,7 @@ export class TrashModal extends Modal {
 	private async restore() {
 		if (!this.chosen.size) return;
 		const api = this.plugin.api();
-		const repo = this.plugin.targets()[0].repoId;
+		const repo = this.plugin.settings.repoId;
 		let ok = 0;
 		const errors: string[] = [];
 		for (const it of this.chosen) {
@@ -527,23 +527,5 @@ export class ConflictsModal extends Modal {
 		this.contentEl.empty();
 		if (this.changed) void this.plugin.sync("change");
 		this.onClosed?.();
-	}
-}
-
-// ------------------------------------------------------------------ device profiles
-
-export class ProfilePicker extends SuggestModal<string> {
-	constructor(app: App, private names: string[], private pick: (name: string) => void) {
-		super(app);
-		this.setPlaceholder(t("profPick"));
-	}
-	getSuggestions(q: string): string[] {
-		return this.names.filter((n) => n.toLowerCase().includes(q.toLowerCase()));
-	}
-	renderSuggestion(n: string, el: HTMLElement) {
-		el.setText("📱 " + n);
-	}
-	onChooseSuggestion(n: string) {
-		this.pick(n);
 	}
 }

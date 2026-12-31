@@ -1,3 +1,4 @@
+import { SyncScheduler, type SyncReason } from "./scheduler";
 import { LibraryNotifications } from "./notifications";
 import { loadSnapshot, saveSnapshot } from "./state";
 import { App, debounce, Menu, Modal, Notice, Platform, Plugin, requestUrl, setIcon, TAbstractFile, TFile, TFolder } from "obsidian";
@@ -6,24 +7,15 @@ import { AdapterBaseStore, ObsidianLocal } from "./local";
 import { t } from "./i18n";
 import { Http, SeafileApi, SeafileError, SeafileRemote } from "./seafile";
 import { DEFAULT_SETTINGS, SeafileSettingTab, Settings } from "./settings";
-import { PrefixLocal } from "./prefix";
-import { ConflictCopy, ConflictModal, ConflictsModal, findConflict, HistoryModal, ProfilePicker, PullModal, TrashModal } from "./ui";
+import { ConflictCopy, ConflictModal, ConflictsModal, findConflict, HistoryModal, PullModal, TrashModal } from "./ui";
 import { emptyState, SyncEngine } from "./sync";
-import { LocalFS, SyncResult, SyncState } from "./types";
+import { SyncState } from "./types";
 import { extOf, globToRegExp, normalizeRel, parseConflictName } from "./util";
 
 const NOTE_EXT = new Set(["md", "canvas", "base"]);
 const TEXT_EXT = new Set(["md", "txt", "canvas", "base", "json", "css", "js", "csv", "html", "xml", "yml", "yaml", "svg"]);
-/** Server-side folder (inside the synced folder) for device setting profiles; never synced as files. */
+/** Keep old server profiles excluded after removing the profile feature. */
 const PROFILE_DIR = ".seafile-vault-sync";
-
-/** One synced pair: the whole vault ↔ the main library, or a vault folder ↔ another place. */
-export interface Target {
-	id: string; // "main" or "x0", "x1", …
-	local: string; // vault folder ("" = whole vault)
-	repoId: string;
-	remoteFolder: string;
-}
 
 function absIn(remoteFolder: string, rel: string): string {
 	const b = normalizeRel(remoteFolder);
@@ -63,31 +55,28 @@ export default class SeafileSyncPlugin extends Plugin {
 	settings!: Settings;
 	http: Http = obsidianHttp;
 	private syncing = false;
-	private pending = false;
+	private scheduler = new SyncScheduler(
+		reason => void this.sync(reason),
+		() => void this.poll(),
+		() => !!this.updates?.connected,
+	);
 	private statusEl: HTMLElement | null = null;
 	private ribbonEl: HTMLElement | null = null;
-	private intervalId: number | null = null;
 	private logLines: string[] = [];
 	// Only clear events observed before a successful scan. Edits can arrive mid-transfer.
 	private touched = new Map<string, number>();
 	private revision = 0;
-	private editTimer?: number;
-	private lastResult: { at: number; ok: boolean } | null = null;
+	private lastSyncAt = 0;
 	/** Last synced size/mtime of every vault file (for the explorer badges). */
 	private synced = new Map<string, { m: number; s: number }>();
-	/** Library change tokens after the last sync, per library (for cheap polling). */
-	private tokens = new Map<string, string | null>();
+	/** Library root at the last completed sync. */
+	private lastRoot: string | null = null;
 	private progressNotice: Notice | null = null;
 
 	private get pluginDir() {
 		return this.manifest.dir || `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
 	}
-	private statePath(tg: Target) {
-		return `${this.pluginDir}/sync-state${tg.id === "main" ? "" : "-" + tg.id}.json`;
-	}
-	private baseDir(tg: Target) {
-		return `${this.pluginDir}/base${tg.id === "main" ? "" : "-" + tg.id}`;
-	}
+	private get statePath() { return `${this.pluginDir}/sync-state.json`; }
 
 	async onload() {
 		await this.loadSettings();
@@ -154,25 +143,11 @@ export default class SeafileSyncPlugin extends Plugin {
 			},
 		});
 		this.addCommand({ id: "show-conflicts", name: "Show all sync conflicts", callback: () => new ConflictsModal(this.app, this).open() });
-		this.addCommand({
-			id: "copy-share-link",
-			name: "Copy share link of this file",
-			checkCallback: (checking) => {
-				const f = this.app.workspace.getActiveFile();
-				if (!f || !this.isConfigured()) return false;
-				if (!checking) void this.copyShareLink(f);
-				return true;
-			},
-		});
-		this.addCommand({ id: "save-profile", name: "Save this device's settings to the server", callback: () => void this.saveProfile() });
-		this.addCommand({ id: "load-profile", name: "Copy settings from another device", callback: () => void this.loadProfile() });
-
 		this.registerEvent(
 			this.app.workspace.on("file-menu", (menu: Menu, f: TAbstractFile) => {
 				if (!(f instanceof TFile) || !this.isConfigured() || !this.resolveRemote(f.path)) return;
 				menu.addItem((i) => i.setTitle(t("menuHistory")).setIcon("history").setSection("action").onClick(() => new HistoryModal(this.app, this, f).open()));
 				menu.addItem((i) => i.setTitle(t("menuPull")).setIcon("cloud-download").setSection("action").onClick(() => new PullModal(this.app, this, f).open()));
-				menu.addItem((i) => i.setTitle(t("menuShare")).setIcon("link").setSection("action").onClick(() => void this.copyShareLink(f)));
 				const c = this.isTextPath(f.path) ? findConflict(this.app, f) : null;
 				if (c) menu.addItem((i) => i.setTitle(t("menuConflict")).setIcon("git-merge").setSection("action").onClick(() => new ConflictModal(this.app, this, c.main, c.copy, c.device).open()));
 			})
@@ -195,16 +170,15 @@ export default class SeafileSyncPlugin extends Plugin {
 		this.registerDomEvent(document, "visibilitychange", () => {
 			this.refreshNotifications();
 			if (document.visibilityState === "visible" && this.settings.syncOnResume && this.isConfigured()) {
-				if (this.updates || !this.lastResult || Date.now() - this.lastResult.at > 30_000) void this.sync("resume");
+				if (this.updates || !this.lastSyncAt || Date.now() - this.lastSyncAt > 30_000) void this.sync("resume");
 			}
 		});
 
 		this.app.workspace.onLayoutReady(() => {
 			// layout ready → vault index is loaded; give other plugins a moment.
-			if (this.settings.syncOnStartup && this.isConfigured()) window.setTimeout(() => void this.sync("startup"), 3000);
 			this.notificationsReady = true;
 			this.refreshNotifications();
-			this.restartTimers();
+			if (this.settings.syncOnStartup) this.scheduler.startup();
 			void this.loadSyncedIndex().catch((e) => this.log("Cannot load sync index: " + e.message));
 			this.watchExplorer();
 		});
@@ -217,10 +191,8 @@ export default class SeafileSyncPlugin extends Plugin {
 
 	onunload() {
 		this.notificationsReady = false;
-		window.clearTimeout(this.editTimer);
+		this.scheduler.stop();
 		this.stopNotifications();
-		if (this.intervalId !== null) window.clearInterval(this.intervalId);
-		if (this.pollId !== null) window.clearInterval(this.pollId);
 		for (const o of this.observers) o.disconnect();
 		document.body.removeClass("seafile-sync-badges");
 		this.progressNotice?.hide();
@@ -235,6 +207,7 @@ export default class SeafileSyncPlugin extends Plugin {
 		return this.app.secretStorage.getSecret(this.secretKey("token")) ?? "";
 	}
 	setToken(v: string) {
+		this.stopNotifications();
 		this.app.secretStorage.setSecret(this.secretKey("token"), v);
 		this.refreshNotifications();
 	}
@@ -246,7 +219,13 @@ export default class SeafileSyncPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		const saved = (await this.loadData()) as Partial<Settings> | null;
+		const saved = (await this.loadData()) as (Partial<Settings> & { extraLibraries?: unknown[] }) | null;
+		if (saved?.extraLibraries?.length) {
+			const message = "Seafile sync stopped. This vault has legacy library mappings. Use 1.5.1 to separate those folders before upgrading.";
+			new Notice(message, 0);
+			throw new Error(message);
+		}
+		if (saved) delete saved.extraLibraries;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved ?? {});
 		let dirty = false;
 		if (!this.settings.secretId) {
@@ -278,48 +257,31 @@ export default class SeafileSyncPlugin extends Plugin {
 
 	private notificationsReady = false;
 	private updates?: LibraryNotifications;
-	private lastCheck = 0;
+	private subscription = "";
 
 	private stopNotifications() {
 		this.updates?.stop();
 		this.updates = undefined;
+		this.subscription = "";
 	}
 
 	private refreshNotifications() {
+		const s = this.settings;
+		const active = this.notificationsReady && !s.paused && this.isConfigured();
+		this.scheduler.configure(s, active);
+		if (!active || !s.notifications || s.pollSeconds <= 0 || !/^https:\/\//i.test(s.server) ||
+			document.visibilityState !== "visible" || navigator.onLine === false || (s.wifiOnly && this.onCellular())) {
+			this.stopNotifications();
+			return;
+		}
+		const subscription = JSON.stringify([s.server, s.repoId]);
+		if (this.subscription === subscription) return;
 		this.stopNotifications();
-		if (!this.notificationsReady || !this.settings.notifications || this.settings.pollSeconds <= 0 ||
-			this.settings.paused || !this.isConfigured() || !/^https:\/\//i.test(this.settings.server) ||
-			document.visibilityState !== "visible" ||
-			navigator.onLine === false || (this.settings.wifiOnly && this.onCellular())) return;
-		const repos = [...new Set(this.targets().map(t => t.repoId))];
-		this.updates = new LibraryNotifications(this.api(), repos, () => {
+		this.subscription = subscription;
+		this.updates = new LibraryNotifications(this.api(), [s.repoId], () => {
 			if (document.visibilityState === "visible") void this.sync("notification");
 		}, message => this.log(message));
 		this.updates.start();
-	}
-
-	private pollId: number | null = null;
-
-	restartTimers() {
-		if (this.pollId !== null) window.clearInterval(this.pollId);
-		this.pollId = null;
-		const p = this.settings.pollSeconds;
-		if (p > 0) {
-			this.pollId = window.setInterval(() => {
-				if (this.updates?.connected && Date.now() - this.lastCheck < 300000) return;
-				void this.poll();
-			}, Math.max(10, p) * 1000);
-			this.registerInterval(this.pollId);
-		}
-		if (this.intervalId !== null) window.clearInterval(this.intervalId);
-		this.intervalId = null;
-		const m = this.settings.intervalMinutes;
-		if (m > 0) {
-			this.intervalId = window.setInterval(() => {
-				if (this.isConfigured()) void this.sync("interval");
-			}, m * 60_000);
-			this.registerInterval(this.intervalId);
-		}
 	}
 
 	/** One small request per library: has anything changed since our last sync? */
@@ -327,22 +289,15 @@ export default class SeafileSyncPlugin extends Plugin {
 	private async poll() {
 		if (this.polling || this.syncing || !this.isConfigured() || this.settings.paused) return;
 		if (Platform.isMobile && document.visibilityState !== "visible") return; // save phone battery
-		if (this.lastResult && !this.lastResult.ok) return; // regular interval retries failures
 		if (this.settings.wifiOnly && this.onCellular()) return;
 		this.polling = true;
-		this.lastCheck = Date.now();
 		try {
 			const api = this.api();
-			for (const repo of new Set(this.targets().map((x) => x.repoId))) {
-				const info = await api.repoInfo(repo);
-				if (!this.tokens.has(repo) || info.root !== this.tokens.get(repo)) {
-					this.log(`server changed (${repo.slice(0, 8)}) → sync`);
-					void this.sync("interval");
-					return;
-				}
-			}
+			const repo = this.settings.repoId;
+			const info = await api.repoInfo(repo);
+			if (this.notificationsReady && repo === this.settings.repoId && (info.root === null || info.root !== this.lastRoot)) void this.sync("interval");
 		} catch {
-			/* offline: the regular sync reports it */
+			this.scheduler.retry();
 		} finally {
 			this.polling = false;
 		}
@@ -363,20 +318,9 @@ export default class SeafileSyncPlugin extends Plugin {
 
 	private onVaultChange(path: string, isDir: boolean) {
 		this.badgesSoon();
-		if (!this.isConfigured() || !this.isWatched(path, isDir)) return;
+		if (!this.isConfigured() || this.isIgnored(path, isDir)) return;
 		if (!isDir) this.touched.set(path, ++this.revision);
-		this.scheduleEditCheck();
-	}
-
-	private scheduleEditCheck() {
-		window.clearTimeout(this.editTimer);
-		const secs = this.settings.syncOnChangeSeconds;
-		if (!secs || this.settings.paused) return;
-		this.editTimer = window.setTimeout(() => {
-			// Wait for the current transfer to record its hashes before comparing.
-			if (this.syncing) this.scheduleEditCheck();
-			else if (this.settings.syncOnChangeSeconds) void this.sync("change");
-		}, secs * 1000);
+		this.scheduler.edit();
 	}
 
 	// ---------- ignore rules
@@ -412,7 +356,7 @@ export default class SeafileSyncPlugin extends Plugin {
 		return s.syncOther;
 	}
 
-	/** Rules shared by every target: plugin's own files, settings folder, file types, patterns. */
+	/** Exclude plugin's own files, settings folder, file types, patterns. */
 	private ignoredCommon(path: string, isDir: boolean): boolean {
 		const cfg = this.app.vault.configDir;
 		const own = this.pluginDir;
@@ -450,7 +394,6 @@ export default class SeafileSyncPlugin extends Plugin {
 	/** Is `path` excluded from the main vault ↔ library sync? */
 	isIgnored(path: string, isDir = false): boolean {
 		if (this.ignoredCommon(path, isDir)) return true;
-		for (const x of this.targets()) if (x.local && this.under(path, x.local)) return true;
 		const cfg = this.app.vault.configDir;
 		const only = this.onlyFolders();
 		if (only.length && path.includes("/") && !this.under(path, cfg)) {
@@ -461,44 +404,15 @@ export default class SeafileSyncPlugin extends Plugin {
 		return false;
 	}
 
-	/** Is this vault path synced by any target? */
-	isWatched(path: string, isDir = false): boolean {
-		const x = this.targetFor(path);
-		if (!x) return false;
-		return x.id === "main" ? !this.isIgnored(path, isDir) : !this.ignoredCommon(path, isDir);
-	}
-
 	isTextPath(path: string): boolean {
 		const ext = extOf(path);
 		return TEXT_EXT.has(ext) || this.settings.mergeExtensions.split(",").some((e) => e.trim().replace(/^\./, "").toLowerCase() === ext);
 	}
 
-	// ---------- targets
-
-	targets(): Target[] {
-		const s = this.settings;
-		const out: Target[] = [{ id: "main", local: "", repoId: s.repoId, remoteFolder: s.remoteFolder }];
-		const cfg = this.app.vault.configDir;
-		s.extraLibraries.forEach((x, i) => {
-			const local = normalizeRel(x.local);
-			if (!local || !x.repoId || this.under(local, cfg)) return;
-			if (out.some((o) => o.local && (this.under(local, o.local) || this.under(o.local, local)))) return; // no nesting
-			out.push({ id: "x" + i, local, repoId: x.repoId, remoteFolder: x.remote });
-		});
-		return out;
-	}
-
-	private targetFor(path: string): Target | null {
-		for (const x of this.targets()) if (x.local && this.under(path, x.local)) return x;
-		return this.targets()[0];
-	}
-
-	/** Where a vault file lives on the server, if it is synced. */
 	resolveRemote(path: string): { repo: string; abs: string } | null {
-		const x = this.targetFor(path);
-		if (!x || !x.repoId || !this.isWatched(path)) return null;
-		const rel = x.local ? path.slice(x.local.length + 1) : path;
-		return { repo: x.repoId, abs: absIn(x.remoteFolder, rel) };
+		const { repoId, remoteFolder } = this.settings;
+		if (!repoId || this.isIgnored(path)) return null;
+		return { repo: repoId, abs: absIn(remoteFolder, path) };
 	}
 
 	/** Is a trash entry (absolute path in the main library) inside the synced folder? */
@@ -517,48 +431,34 @@ export default class SeafileSyncPlugin extends Plugin {
 
 	// ---------- state
 
-	private targetKey(tg: Target): string {
+	private async loadState(): Promise<SyncState> {
 		const s = this.settings;
-		return `${s.server.replace(/\/+$/, "")}|${tg.repoId}|${normalizeRel(tg.remoteFolder)}${tg.local ? "|" + tg.local : ""}`;
-	}
-
-	private async loadState(tg: Target): Promise<SyncState> {
-		const a = this.app.vault.adapter;
-		const path = this.statePath(tg);
-		const st = await loadSnapshot(a, path);
-		if (st?.target === this.targetKey(tg)) return st;
-		if (st) this.log(`${tg.local || "vault"}: sync target changed — starting with a fresh state`);
-		return emptyState(this.targetKey(tg));
-	}
-
-	private async saveState(tg: Target, st: SyncState) {
-		await saveSnapshot(this.app.vault.adapter, this.statePath(tg), st);
+		const target = [s.server.replace(/\/+$/, ""), s.repoId, normalizeRel(s.remoteFolder)].join("|");
+		const st = await loadSnapshot(this.app.vault.adapter, this.statePath);
+		if (st?.target === target) return st;
+		if (st) this.log("Sync target changed — starting with a fresh state");
+		return emptyState(target);
 	}
 
 	async resetState() {
 		const a = this.app.vault.adapter;
-		for (const tg of this.targets()) {
-			for (const path of [this.statePath(tg) + ".tmp", this.statePath(tg)]) {
-				if (await a.exists(path)) await a.remove(path);
-			}
+		for (const path of [this.statePath + ".tmp", this.statePath]) {
+			if (await a.exists(path)) await a.remove(path);
 		}
 		this.synced.clear();
-		this.tokens.clear();
+		this.lastRoot = null;
 		this.refreshBadges();
 	}
 
-	private remember(tg: Target, st: SyncState) {
-		const pre = tg.local ? tg.local + "/" : "";
-		if (!tg.local) {
-			for (const k of [...this.synced.keys()]) if (!this.targets().some((x) => x.local && this.under(k, x.local))) this.synced.delete(k);
-		} else for (const k of [...this.synced.keys()]) if (k.startsWith(pre)) this.synced.delete(k);
-		for (const [p, f] of Object.entries(st.files)) this.synced.set(pre + p, { m: f.lm, s: f.ls });
-		this.tokens.set(tg.repoId, st.changeToken);
+	private remember(st: SyncState) {
+		this.synced.clear();
+		for (const [p, f] of Object.entries(st.files)) this.synced.set(p, { m: f.lm, s: f.ls });
+		this.lastRoot = st.changeToken;
 	}
 
 	private async loadSyncedIndex() {
 		if (!this.isConfigured()) return;
-		for (const tg of this.targets()) this.remember(tg, await this.loadState(tg));
+		this.remember(await this.loadState());
 		this.indexReady = true;
 		this.refreshBadges();
 	}
@@ -584,7 +484,7 @@ export default class SeafileSyncPlugin extends Plugin {
 	isPending(path: string): boolean {
 		const f = this.app.vault.getFileByPath(path);
 		const st = this.synced.get(path);
-		return !!f && this.isWatched(path) && (!st || st.m !== f.stat.mtime || st.s !== f.stat.size);
+		return !!f && !this.isIgnored(path) && (!st || st.m !== f.stat.mtime || st.s !== f.stat.size);
 	}
 
 	refreshBadges() {
@@ -599,82 +499,6 @@ export default class SeafileSyncPlugin extends Plugin {
 					if (pending) el.setAttr("data-seafile-tip", t("badgePending"));
 				}
 			});
-		}
-	}
-
-	// ---------- share links and device profiles
-
-	async copyShareLink(f: TFile) {
-		const where = this.resolveRemote(f.path);
-		if (!where) {
-			new Notice(t("notSynced"));
-			return;
-		}
-		try {
-			const api = this.api();
-			if (!(await api.fileId(where.repo, where.abs))) {
-				new Notice(t("notSynced"));
-				return;
-			}
-			const link = await api.shareLink(where.repo, where.abs);
-			await navigator.clipboard.writeText(link);
-			new Notice(t("linkCopied", { link }), 6000);
-		} catch (e) {
-			new Notice("❌ Seafile: " + (e as Error).message, 8000);
-		}
-	}
-
-	private profileDir(): string {
-		return absIn(this.settings.remoteFolder, PROFILE_DIR + "/devices");
-	}
-
-	/** Settings worth copying between devices: everything except identity and connection. */
-	private portableSettings(): Partial<Settings> {
-		const copy: Partial<Settings> = { ...this.settings };
-		for (const k of ["secretId", "deviceName", "server", "username", "repoId", "repoName", "remoteFolder", "paused", "readOnly", "deleteThreshold"] as const) delete copy[k];
-		return copy;
-	}
-
-	async saveProfile() {
-		if (!this.isConfigured()) return void new Notice(t("notConfigured"));
-		const name = (this.settings.deviceName || "device").replace(/[\\/:*?"<>|]/g, "-");
-		try {
-			await this.api().putText(this.settings.repoId, `${this.profileDir()}/${name}.json`, JSON.stringify(this.portableSettings(), null, 2));
-			new Notice(t("profSaved", { name }));
-		} catch (e) {
-			new Notice("❌ Seafile: " + (e as Error).message, 8000);
-		}
-	}
-
-	async loadProfile() {
-		if (!this.isConfigured()) return void new Notice(t("notConfigured"));
-		try {
-			const api = this.api();
-			const dir = this.profileDir();
-			const names = (await api.dirExists(this.settings.repoId, dir))
-				? (await api.listDir(this.settings.repoId, dir)).filter((e) => e.type === "file" && e.name.endsWith(".json")).map((e) => e.name.slice(0, -5))
-				: [];
-			if (!names.length) return void new Notice(t("profNone"));
-			new ProfilePicker(this.app, names, (name) => {
-				void (async () => {
-					try {
-						const data = JSON.parse(await api.getText(this.settings.repoId, `${dir}/${name}.json`)) as Partial<Settings>;
-						const keep = { ...this.settings };
-						this.settings = { ...DEFAULT_SETTINGS, ...keep, ...data,
-							secretId: keep.secretId, deviceName: keep.deviceName, server: keep.server, username: keep.username,
-							repoId: keep.repoId, repoName: keep.repoName, remoteFolder: keep.remoteFolder, paused: keep.paused,
-							readOnly: keep.readOnly, deleteThreshold: keep.deleteThreshold,
-						};
-						await this.saveSettings();
-						this.restartTimers();
-						new Notice(t("profLoaded", { name }));
-					} catch (e) {
-						new Notice("❌ Seafile: " + (e as Error).message, 8000);
-					}
-				})();
-			}).open();
-		} catch (e) {
-			new Notice("❌ Seafile: " + (e as Error).message, 8000);
 		}
 	}
 
@@ -705,8 +529,8 @@ export default class SeafileSyncPlugin extends Plugin {
 			text ||
 			(kind === "sync" ? t("statusSyncing") : kind === "paused" ? t("statusPaused") : kind === "error" || kind === "offline" ? t("statusError") : t("statusIdle"));
 		this.statusEl.createSpan({ cls: "seafile-sync-label", text: label });
-		const last = this.lastResult
-			? t("tooltipLast", { time: fmt("LT", this.lastResult.at), summary: this.lastSummary }) + "\n"
+		const last = this.lastSyncAt
+			? t("tooltipLast", { time: fmt("LT", this.lastSyncAt), summary: this.lastSummary }) + "\n"
 			: "";
 		this.statusEl.setAttr("aria-label", last + t("tooltip"));
 		this.statusEl.setAttr("data-tooltip-position", "top");
@@ -734,26 +558,12 @@ export default class SeafileSyncPlugin extends Plugin {
 		return Platform.isMobile && c?.type === "cellular";
 	}
 
-	private async runTarget(tg: Target, api: SeafileApi, localTrigger: boolean): Promise<SyncResult> {
-		const { engine, finish } = await this.makeEngine(tg, api);
-		const r = await engine.run(localTrigger);
-		finish();
-		return r;
-	}
-
-	private async makeEngine(tg: Target, api: SeafileApi): Promise<{ engine: SyncEngine; finish: () => void }> {
+	private async makeEngine(api: SeafileApi) {
 		const s = this.settings;
-		const remote = new SeafileRemote(api, tg.repoId, tg.remoteFolder, tg.id === "main" ? this.getRepoPassword() || undefined : undefined);
-		const vault = new ObsidianLocal(this.app, tg.id === "main" && s.syncConfigDir);
-		let local: LocalFS = vault;
-		if (tg.local) {
-			await vault.mkdir(tg.local);
-			local = new PrefixLocal(vault, tg.local);
-		}
-		const bases = new AdapterBaseStore(this.app, this.baseDir(tg));
-		const state = await this.loadState(tg);
-		let saved = state;
-		const full = (p: string) => (tg.local ? (p ? `${tg.local}/${p}` : tg.local) : p);
+		const remote = new SeafileRemote(api, s.repoId, s.remoteFolder, this.getRepoPassword() || undefined);
+		const local = new ObsidianLocal(this.app, s.syncConfigDir);
+		const bases = new AdapterBaseStore(this.app, `${this.pluginDir}/base`);
+		const state = await this.loadState();
 		const engine = new SyncEngine(local, remote, bases, state, {
 			conflict: s.conflict,
 			deviceName: s.deviceName || "device",
@@ -763,36 +573,32 @@ export default class SeafileSyncPlugin extends Plugin {
 			readOnly: s.readOnly,
 			syncEmptyDirs: s.syncEmptyDirs,
 			deleteThreshold: s.deleteThreshold,
-			wasTouched: (p) => this.touched.has(full(p)),
-			isIgnored: tg.id === "main" ? (p, d) => this.isIgnored(p, d) : (p, d) => this.ignoredCommon(full(p), !!d),
+			wasTouched: (p) => this.touched.has(p),
+			isIgnored: (p, d) => this.isIgnored(p, d),
 			filterKey: JSON.stringify([
 				s.readOnly, s.ignore, s.maxFileSizeMB, s.syncConfigDir, s.cfgCore, s.cfgAppearance, s.cfgHotkeys, s.cfgPlugins,
 				s.cfgPluginSettings, s.syncImages, s.syncAudio, s.syncVideo, s.syncPdf, s.syncOther, s.syncEmptyDirs,
-				tg.id === "main" ? [s.onlyFolders, this.targets().map((x) => x.local)] : null,
+				s.onlyFolders,
 			]),
-			confirmDeletes: (l, r) => new ConfirmDeleteModal(this.app, l.map(full), r.map(full)).ask(),
+			confirmDeletes: (l, r) => new ConfirmDeleteModal(this.app, l, r).ask(),
 			onProgress: (d, total) => this.progress(d, total),
-			log: (m) => this.log(tg.local ? `[${tg.local}] ${m}` : m),
-			saveState: (st) => {
-				saved = st;
-				return this.saveState(tg, st);
-			},
+			log: (m) => this.log(m),
+			saveState: (st) => saveSnapshot(this.app.vault.adapter, this.statePath, st),
 		});
-		return { engine, finish: () => this.remember(tg, saved) };
+		return { engine, finish: () => this.remember(state) };
 	}
 
 	// ---------- manual actions on one file
 
 	/** Overwrite a vault file with the server's current version and mark it synced. */
 	async pullFromServer(path: string): Promise<"pulled" | "same" | "missing"> {
-		const tg = this.targetFor(path);
-		if (!tg || !this.resolveRemote(path)) throw new Error(t("notSynced"));
+		if (!this.resolveRemote(path)) throw new Error(t("notSynced"));
 		if (this.syncing) throw new Error(t("alreadyRunning"));
 		this.syncing = true;
 		this.setStatus("sync");
 		try {
-			const { engine, finish } = await this.makeEngine(tg, this.api());
-			const r = await engine.pullFile(tg.local ? path.slice(tg.local.length + 1) : path);
+			const { engine, finish } = await this.makeEngine(this.api());
+			const r = await engine.pullFile(path);
 			finish();
 			this.setStatus("ok", fmt("LT"));
 			return r;
@@ -802,10 +608,7 @@ export default class SeafileSyncPlugin extends Plugin {
 		} finally {
 			this.syncing = false;
 			this.refreshBadges();
-			if (this.pending) {
-				this.pending = false;
-				window.setTimeout(() => void this.sync("pending"), 2000);
-			}
+			this.scheduler.finished();
 		}
 	}
 
@@ -830,7 +633,7 @@ export default class SeafileSyncPlugin extends Plugin {
 		}
 	}
 
-	async sync(reason: "manual" | "startup" | "interval" | "change" | "resume" | "notification" | "pending"): Promise<void> {
+	async sync(reason: SyncReason): Promise<void> {
 		if (!this.isConfigured()) {
 			if (reason === "manual") new Notice(t("notConfigured"));
 			return;
@@ -843,50 +646,42 @@ export default class SeafileSyncPlugin extends Plugin {
 			}
 		}
 		if (this.syncing) {
-			this.pending = true;
+			this.scheduler.queue();
 			if (reason === "manual") new Notice(t("alreadyRunning"));
 			return;
 		}
 		this.syncing = true;
-		this.pending = false;
 		this.setStatus("sync");
+		if (reason !== "change") this.scheduler.startingFullSync();
 		const revision = this.revision;
 		const started = Date.now();
 		this.log(`— sync (${reason})`);
-		let result: SyncResult | null = null;
 		try {
 			const s = this.settings;
 			const api = this.api();
 			if (reason !== "change") await this.checkServer(api);
-			result = { uploaded: 0, downloaded: 0, deletedLocal: 0, deletedRemote: 0, merged: 0, conflicts: 0, errors: [], skipped: true };
-			for (const tg of this.targets()) {
-				let r: SyncResult;
-				try {
-					r = await this.runTarget(tg, api, reason === "change");
-				} catch (e) {
-					if (tg.id === "main") throw e;
-					result.errors.push(`${tg.local}: ${(e as Error).message}`);
-					this.log(`${tg.local}: FAILED ${(e as Error).message}`);
-					continue;
-				}
-				for (const k of ["uploaded", "downloaded", "deletedLocal", "deletedRemote", "merged", "conflicts"] as const) result[k] += r[k];
-				result.errors.push(...r.errors.map((m) => (tg.local ? `${tg.local}: ${m}` : m)));
-				result.skipped &&= r.skipped;
-			}
+			const { engine, finish } = await this.makeEngine(api);
+			const result = await engine.run(reason === "change");
+			finish();
 
-			if (!result.errors.length) {
+			if ((result.retry || result.transient) && !result.postponed) this.scheduler.retry();
+			else if (reason !== "change" || !result.skipped) this.scheduler.recovered();
+			if (!result.errors.length && !result.deferred) {
 				for (const [path, rev] of this.touched) if (rev <= revision) this.touched.delete(path);
 			}
-			this.lastResult = { at: Date.now(), ok: result.errors.length === 0 };
+			this.lastSyncAt = Date.now();
 			const secs = ((Date.now() - started) / 1000).toFixed(1);
 			const parts: string[] = [];
 			if (result.uploaded) parts.push(t("uploaded", { n: result.uploaded }));
 			if (result.downloaded) parts.push(t("downloaded", { n: result.downloaded }));
 			if (result.deletedLocal + result.deletedRemote) parts.push(t("deleted", { n: result.deletedLocal + result.deletedRemote }));
 			if (result.merged) parts.push(t("merged", { n: result.merged }));
+			if (result.errors.length) parts.push(t("fileErrors", { n: result.errors.length }));
+			if (result.deferred) parts.push(t("pendingSync"));
+			if (result.conflicts) parts.push(t("conflicts", { n: result.conflicts }));
 			const changed = parts.length > 0;
 			this.lastSummary = changed ? parts.join(" · ") : t("upToDate").replace(/^\S+ Seafile: /, "");
-			this.log(`done in ${secs}s: ${this.lastSummary}${result.conflicts ? `, ${result.conflicts} conflicts` : ""}${result.errors.length ? `, ${result.errors.length} errors` : ""}`);
+			this.log(`done in ${secs}s: ${this.lastSummary}`);
 
 			const time = fmt("LT");
 			const loud = s.notices === "all" || (reason === "manual" && s.notices !== "none");
@@ -894,17 +689,21 @@ export default class SeafileSyncPlugin extends Plugin {
 				this.setStatus("error");
 				if (s.notices !== "none") new Notice(t("fileErrors", { n: result.errors.length }) + "\n" + result.errors.slice(0, 3).join("\n"), 10000);
 			} else {
-				this.setStatus("ok", time);
-				if (result.conflicts && s.notices !== "none") new Notice(t("conflicts", { n: result.conflicts }), 12000);
+				this.setStatus(result.deferred ? "idle" : "ok", result.deferred ? t("pendingSync") : time);
+				if (result.deferred && loud) new Notice(this.lastSummary, 6000);
+				else if (result.conflicts && s.notices !== "none") new Notice(t("conflicts", { n: result.conflicts }), 12000);
 				else if (changed && loud) new Notice(`${t("synced")}\n${parts.join(" · ")}`, 5000);
 				else if (!changed && reason === "manual" && s.notices !== "none") new Notice(t("upToDate"), 3000);
 			}
 		} catch (e) {
 			const msg = (e as Error).message || String(e);
-			this.lastResult = { at: Date.now(), ok: false };
+			this.lastSyncAt = Date.now();
 			this.log("FAILED: " + msg);
 			const status = e instanceof SeafileError ? e.status : 0;
 			const offline = !status && /net::|Failed to fetch|ERR_|timed out|ENOTFOUND|ECONN|EAI_AGAIN|network/i.test(msg);
+			if (offline || status === 408 || status === 429 || status >= 500) this.scheduler.retry();
+			else this.scheduler.recovered();
+			this.lastSummary = msg;
 			this.setStatus(offline ? "offline" : "error");
 			let text = t("failed", { msg });
 			if (status === 401 || status === 403) text = t("authFailed");
@@ -918,10 +717,7 @@ export default class SeafileSyncPlugin extends Plugin {
 			this.progressNotice = null;
 			this.indexReady = true;
 			this.refreshBadges();
-			if (this.pending) {
-				this.pending = false;
-				window.setTimeout(() => void this.sync("pending"), 2000);
-			}
+			this.scheduler.finished();
 		}
 	}
 }
