@@ -74,7 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	syncEmptyDirs: false,
 	intervalMinutes: 5,
 	syncOnStartup: true,
-	syncOnChangeSeconds: 15,
+	syncOnChangeSeconds: 3,
 	syncOnResume: true,
 	maxFileSizeMB: 100,
 	deleteThreshold: 0,

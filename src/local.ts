@@ -5,7 +5,7 @@ import { dirname, looksLikeText, sha256 } from "./util";
 /** Vault access. Regular notes go through the Vault API (so open editors update);
  *  the config folder (.obsidian) goes through the raw adapter. */
 export class ObsidianLocal implements LocalFS {
-	constructor(private app: App, private includeConfig: boolean, private onSelfWrite: (path: string) => void) {}
+	constructor(private app: App, private includeConfig: boolean) {}
 
 	private get adapter() {
 		return this.app.vault.adapter;
@@ -57,7 +57,6 @@ export class ObsidianLocal implements LocalFS {
 	private async ensureFolder(dir: string): Promise<void> {
 		if (!dir || (await this.adapter.exists(dir))) return;
 		await this.ensureFolder(dirname(dir));
-		this.onSelfWrite(dir);
 		try {
 			if (this.isConfig(dir)) await this.adapter.mkdir(dir);
 			else await this.app.vault.createFolder(dir);
@@ -81,7 +80,6 @@ export class ObsidianLocal implements LocalFS {
 	}
 
 	async replace(path: string, data: ArrayBuffer, expectHash: string | null): Promise<boolean> {
-		this.onSelfWrite(path);
 		await this.flushEditors(path);
 		const st = await this.adapter.stat(path);
 		if (!st) {
@@ -126,7 +124,6 @@ export class ObsidianLocal implements LocalFS {
 	}
 
 	private async write(path: string, data: ArrayBuffer): Promise<void> {
-		this.onSelfWrite(path);
 		await this.ensureFolder(dirname(path));
 		if (this.isConfig(path)) {
 			await this.adapter.writeBinary(path, data);
@@ -147,7 +144,6 @@ export class ObsidianLocal implements LocalFS {
 	}
 
 	private async delete(path: string): Promise<void> {
-		this.onSelfWrite(path);
 		const f = this.app.vault.getAbstractFileByPath(path);
 		if (f instanceof TFile) {
 			await this.app.fileManager.trashFile(f); // respects the user's trash setting
@@ -165,7 +161,6 @@ export class ObsidianLocal implements LocalFS {
 		if (!(await this.adapter.exists(path))) return true;
 		const l = await this.adapter.list(path);
 		if (l.files.length || l.folders.length) return false;
-		this.onSelfWrite(path);
 		// Checked empty above. adapter.rmdir(path, false) fails with EISDIR on desktop,
 		// so trash the (empty) folder like Obsidian itself would.
 		const f = this.app.vault.getAbstractFileByPath(path);

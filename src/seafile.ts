@@ -445,20 +445,14 @@ export class SeafileRemote implements RemoteFS {
 		return a.startsWith(this.base + "/") ? a.slice(this.base.length + 1) : a.replace(/^\//, "");
 	}
 
-	private token: string | null = null;
-
-	/** One request: checks encryption and remembers the library's change token. */
-	async prepare(): Promise<void> {
+	/** One request: checks encryption and returns the library's change token. */
+	async prepare(): Promise<string | null> {
 		const info = await this.api.repoInfo(this.repo);
 		if (info.encrypted) {
 			if (!this.repoPassword) throw new Error("The library is encrypted: enter its password in the plugin settings.");
 			await this.api.setRepoPassword(this.repo, this.repoPassword);
 		}
-		this.token = info.root;
-	}
-
-	async changeToken(): Promise<string | null> {
-		return this.token;
+		return info.root;
 	}
 
 	async list(): Promise<{ files: RemoteEntry[]; dirs: string[] }> {

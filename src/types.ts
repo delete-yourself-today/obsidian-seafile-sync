@@ -34,8 +34,8 @@ export interface LocalFS {
 }
 
 export interface RemoteFS {
-	/** Cheap "has anything changed in the library" token, if supported. */
-	changeToken(): Promise<string | null>;
+	/** Unlock if needed and fetch the library change token before any remote I/O. */
+	prepare(): Promise<string | null>;
 	list(): Promise<{ files: RemoteEntry[]; dirs: string[] }>;
 	/** Current object id of a file, or null if it does not exist. */
 	stat(path: string): Promise<string | null>;
@@ -84,6 +84,7 @@ export interface SyncOptions {
 	syncEmptyDirs: boolean;
 	/** Ask before doing more than this many deletions in one run (0 = always ask). */
 	deleteThreshold: number;
+	wasTouched(path: string): boolean;
 	isIgnored(path: string, isDir?: boolean): boolean;
 	/** Changes whenever what is included/excluded changes; forces a full comparison. */
 	filterKey: string;

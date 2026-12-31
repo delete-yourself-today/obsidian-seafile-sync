@@ -23,7 +23,7 @@ With automatic sync enabled, **When to sync → Live library updates** listens f
 
 With a connected socket, the plugin skips polls for five minutes after each check. If the connection fails, it resumes the configured polling interval and retries with backoff. Keep the periodic sync enabled as another fallback. The log shows WebSocket subscription attempts and `sync (notification)`. Turn off **Live library updates** to use polling alone.
 
-Returning to the foreground triggers a catch-up when **When the app returns to the foreground** is enabled. Local uploads still use **N seconds after an edit**. Sign out before changing the server URL.
+Returning to the foreground triggers a catch-up when **When the app returns to the foreground** is enabled. Local uploads use **N seconds after an edit** (3 seconds for new installs, 0 to disable). Existing settings are preserved. After an edit, the plugin compares the saved bytes with the last synced hash, even immediately after a download. Unchanged files require no round trip on this check. Sign out before changing the server URL.
 
 ## Development
 

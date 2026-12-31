@@ -68,7 +68,10 @@ export default class SeafileSyncPlugin extends Plugin {
 	private ribbonEl: HTMLElement | null = null;
 	private intervalId: number | null = null;
 	private logLines: string[] = [];
-	private selfWrites = new Map<string, number>();
+	// Only clear events observed before a successful scan. Edits can arrive mid-transfer.
+	private touched = new Map<string, number>();
+	private revision = 0;
+	private editTimer?: number;
 	private lastResult: { at: number; ok: boolean } | null = null;
 	/** Last synced size/mtime of every vault file (for the explorer badges). */
 	private synced = new Map<string, { m: number; s: number }>();
@@ -214,6 +217,7 @@ export default class SeafileSyncPlugin extends Plugin {
 
 	onunload() {
 		this.notificationsReady = false;
+		window.clearTimeout(this.editTimer);
 		this.stopNotifications();
 		if (this.intervalId !== null) window.clearInterval(this.intervalId);
 		if (this.pollId !== null) window.clearInterval(this.pollId);
@@ -357,21 +361,22 @@ export default class SeafileSyncPlugin extends Plugin {
 
 	// ---------- triggers
 
-	private debouncedSync = debounce(() => void this.sync("change"), 15_000, true);
-	private debounceMs = 15_000;
-
 	private onVaultChange(path: string, isDir: boolean) {
-		const t = this.selfWrites.get(path);
-		if (t && Date.now() - t < 10_000) return; // caused by our own sync
 		this.badgesSoon();
-		if (!this.isWatched(path, isDir)) return;
+		if (!this.isConfigured() || !this.isWatched(path, isDir)) return;
+		if (!isDir) this.touched.set(path, ++this.revision);
+		this.scheduleEditCheck();
+	}
+
+	private scheduleEditCheck() {
+		window.clearTimeout(this.editTimer);
 		const secs = this.settings.syncOnChangeSeconds;
-		if (!secs || !this.isConfigured()) return;
-		if (this.debounceMs !== secs * 1000) {
-			this.debounceMs = secs * 1000;
-			this.debouncedSync = debounce(() => void this.sync("change"), this.debounceMs, true);
-		}
-		this.debouncedSync();
+		if (!secs || this.settings.paused) return;
+		this.editTimer = window.setTimeout(() => {
+			// Wait for the current transfer to record its hashes before comparing.
+			if (this.syncing) this.scheduleEditCheck();
+			else if (this.settings.syncOnChangeSeconds) void this.sync("change");
+		}, secs * 1000);
 	}
 
 	// ---------- ignore rules
@@ -729,9 +734,9 @@ export default class SeafileSyncPlugin extends Plugin {
 		return Platform.isMobile && c?.type === "cellular";
 	}
 
-	private async runTarget(tg: Target, api: SeafileApi): Promise<SyncResult> {
+	private async runTarget(tg: Target, api: SeafileApi, localTrigger: boolean): Promise<SyncResult> {
 		const { engine, finish } = await this.makeEngine(tg, api);
-		const r = await engine.run();
+		const r = await engine.run(localTrigger);
 		finish();
 		return r;
 	}
@@ -739,8 +744,7 @@ export default class SeafileSyncPlugin extends Plugin {
 	private async makeEngine(tg: Target, api: SeafileApi): Promise<{ engine: SyncEngine; finish: () => void }> {
 		const s = this.settings;
 		const remote = new SeafileRemote(api, tg.repoId, tg.remoteFolder, tg.id === "main" ? this.getRepoPassword() || undefined : undefined);
-		await remote.prepare();
-		const vault = new ObsidianLocal(this.app, tg.id === "main" && s.syncConfigDir, (p) => this.selfWrites.set(p, Date.now()));
+		const vault = new ObsidianLocal(this.app, tg.id === "main" && s.syncConfigDir);
 		let local: LocalFS = vault;
 		if (tg.local) {
 			await vault.mkdir(tg.local);
@@ -759,6 +763,7 @@ export default class SeafileSyncPlugin extends Plugin {
 			readOnly: s.readOnly,
 			syncEmptyDirs: s.syncEmptyDirs,
 			deleteThreshold: s.deleteThreshold,
+			wasTouched: (p) => this.touched.has(full(p)),
 			isIgnored: tg.id === "main" ? (p, d) => this.isIgnored(p, d) : (p, d) => this.ignoredCommon(full(p), !!d),
 			filterKey: JSON.stringify([
 				s.readOnly, s.ignore, s.maxFileSizeMB, s.syncConfigDir, s.cfgCore, s.cfgAppearance, s.cfgHotkeys, s.cfgPlugins,
@@ -799,7 +804,7 @@ export default class SeafileSyncPlugin extends Plugin {
 			this.refreshBadges();
 			if (this.pending) {
 				this.pending = false;
-				window.setTimeout(() => void this.sync("change"), 2000);
+				window.setTimeout(() => void this.sync("pending"), 2000);
 			}
 		}
 	}
@@ -825,7 +830,7 @@ export default class SeafileSyncPlugin extends Plugin {
 		}
 	}
 
-	async sync(reason: "manual" | "startup" | "interval" | "change" | "resume" | "notification"): Promise<void> {
+	async sync(reason: "manual" | "startup" | "interval" | "change" | "resume" | "notification" | "pending"): Promise<void> {
 		if (!this.isConfigured()) {
 			if (reason === "manual") new Notice(t("notConfigured"));
 			return;
@@ -845,18 +850,19 @@ export default class SeafileSyncPlugin extends Plugin {
 		this.syncing = true;
 		this.pending = false;
 		this.setStatus("sync");
+		const revision = this.revision;
 		const started = Date.now();
 		this.log(`— sync (${reason})`);
 		let result: SyncResult | null = null;
 		try {
 			const s = this.settings;
 			const api = this.api();
-			await this.checkServer(api);
+			if (reason !== "change") await this.checkServer(api);
 			result = { uploaded: 0, downloaded: 0, deletedLocal: 0, deletedRemote: 0, merged: 0, conflicts: 0, errors: [], skipped: true };
 			for (const tg of this.targets()) {
 				let r: SyncResult;
 				try {
-					r = await this.runTarget(tg, api);
+					r = await this.runTarget(tg, api, reason === "change");
 				} catch (e) {
 					if (tg.id === "main") throw e;
 					result.errors.push(`${tg.local}: ${(e as Error).message}`);
@@ -868,6 +874,9 @@ export default class SeafileSyncPlugin extends Plugin {
 				result.skipped &&= r.skipped;
 			}
 
+			if (!result.errors.length) {
+				for (const [path, rev] of this.touched) if (rev <= revision) this.touched.delete(path);
+			}
 			this.lastResult = { at: Date.now(), ok: result.errors.length === 0 };
 			const secs = ((Date.now() - started) / 1000).toFixed(1);
 			const parts: string[] = [];
@@ -909,12 +918,9 @@ export default class SeafileSyncPlugin extends Plugin {
 			this.progressNotice = null;
 			this.indexReady = true;
 			this.refreshBadges();
-			// Drop old self-write markers.
-			const cutoff = Date.now() - 60_000;
-			for (const [p, t] of this.selfWrites) if (t < cutoff) this.selfWrites.delete(p);
 			if (this.pending) {
 				this.pending = false;
-				window.setTimeout(() => void this.sync("change"), 2000);
+				window.setTimeout(() => void this.sync("pending"), 2000);
 			}
 		}
 	}

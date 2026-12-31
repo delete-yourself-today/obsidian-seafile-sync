@@ -72,7 +72,7 @@ export class SyncEngine {
 		return false;
 	}
 
-	async run(): Promise<SyncResult> {
+	async run(localTrigger = false): Promise<SyncResult> {
 		const res: SyncResult = { uploaded: 0, downloaded: 0, deletedLocal: 0, deletedRemote: 0, merged: 0, conflicts: 0, errors: [], skipped: false };
 		const { opt, state } = this;
 		const ign = (p: string, isDir = false) => opt.isIgnored(p, isDir);
@@ -94,7 +94,6 @@ export class SyncEngine {
 		}
 
 		// ---- 1. Local scan
-		const tokenBefore = await this.remote.changeToken();
 		const loc = await this.local.list();
 		const L = new Map<string, LocalEntry>();
 		// Paths we must leave alone this run (too large, name clash). Never treated as deleted.
@@ -121,7 +120,7 @@ export class SyncEngine {
 				localChanged.add(p);
 				continue;
 			}
-			if (s.lm === f.mtime && s.ls === f.size) {
+			if (s.lm === f.mtime && s.ls === f.size && !opt.wasTouched(p)) {
 				this.hashCache.set(p, s.lh);
 				continue;
 			}
@@ -133,6 +132,7 @@ export class SyncEngine {
 					metaRefreshed = true;
 				}
 			} catch (e) {
+				skip.add(p);
 				res.errors.push(`${p}: cannot read (${(e as Error).message})`);
 			}
 		}
@@ -142,7 +142,12 @@ export class SyncEngine {
 			(opt.syncEmptyDirs && (state.dirs.some((d) => !Ld.has(d)) || [...Ld].some((d) => !state.dirs.includes(d))));
 
 		const filtersChanged = (state.filterKey ?? "") !== opt.filterKey;
-		if (!anyLocalChange && !filtersChanged && tokenBefore && tokenBefore === state.changeToken) {
+		// Vault events include our own downloads. If the bytes still match,
+		// finish locally. Remote notifications and queued remote work always check Seafile.
+		const clean = !anyLocalChange && !filtersChanged && !res.errors.length;
+		const localOnly = localTrigger && clean;
+		const tokenBefore = localOnly ? null : await this.remote.prepare();
+		if (localOnly || (clean && tokenBefore && tokenBefore === state.changeToken)) {
 			if (forgot || metaRefreshed) await opt.saveState(state);
 			res.skipped = true;
 			return res;
@@ -304,6 +309,7 @@ export class SyncEngine {
 	async pullFile(path: string): Promise<"pulled" | "same" | "missing"> {
 		// Object id first, then the data: if the server changes in between, the state names the
 		// older id, so the next sync sees "changed on server" and downloads the newer one.
+		await this.remote.prepare();
 		const rid = await this.remote.stat(path);
 		if (rid === null) return "missing";
 		const data = await this.remote.download(path);

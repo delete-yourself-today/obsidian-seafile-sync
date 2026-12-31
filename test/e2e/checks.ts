@@ -58,6 +58,27 @@ export async function checks(run: Run, mock: MockSeafile, check: (name: string, 
 			}`);
 		check("notification downloads note and pause closes socket", live);
 
+		// Type immediately after an incoming change, before another poll or
+		// notification. Only the local edit trigger can send the note back.
+		await run(`
+			P.settings.syncOnChangeSeconds = 1;
+			await W("Live.md", "edited");
+			await sleep(2200);
+			for (let i = 0; i < 60 && P.syncing; i++) await sleep(100);
+			P.settings.syncOnChangeSeconds = 0;
+			return true;`);
+		check("immediate edit after download uploads automatically", text("/Vault/Live.md") === "edited");
+
+		// A notification arriving during a local-only check still needs a server scan.
+		mock.put("/Vault/Queued.md", "queued");
+		const queued = await run<boolean>(`
+			const localCheck = P.sync("change");
+			await P.sync("notification");
+			await localCheck;
+			for (let i = 0; i < 90 && (!L().includes("Queued.md") || P.syncing); i++) await sleep(100);
+			return (await Rd("Queued.md")) === "queued";`);
+		check("pending notification reaches the server after a local check", queued);
+
 		// --- 1. first upload: notes, unicode, nested folders, binary, empty folder
 		console.log("· 1. first upload: notes, unicode, nested folders, binary, empty folder");
 		const png = Array.from({ length: 3000 }, (_, i) => (i * 7) % 256);

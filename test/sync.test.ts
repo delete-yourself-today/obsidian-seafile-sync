@@ -40,10 +40,9 @@ class Device {
 		return r;
 	}
 
-	async engine() {
+	async engine(touched = new Set<string>()) {
 		const api = new SeafileApi(this.server.http, "https://seaf.test/", "T", false, this.readOnly);
 		const remote = new SeafileRemote(api, this.server.repo, this.folder);
-		await remote.prepare();
 		const res = new RegExpList(this.ignore);
 		const self = this;
 		const eng = new SyncEngine(this.view ?? this.local, remote, this.bases, this.state, {
@@ -56,6 +55,7 @@ class Device {
 			syncEmptyDirs: true,
 			readOnly: this.readOnly,
 			deleteThreshold: this.threshold,
+			wasTouched: (p) => touched.has(p),
 			isIgnored: (p) => res.test(p),
 			confirmDeletes: async () => {
 				this.asked++;
@@ -102,6 +102,25 @@ async function main() {
 	check("glob star", g("*.tmp", "a/b.tmp") && !g("*.tmp", "a/b.tmpx"));
 	check("glob **", g("att/**/*.pdf", "att/x/y/z.pdf") && g("att/**/*.pdf", "att/z.pdf"));
 	check("glob folder name matches content", g(".git", ".git/config"));
+
+	{
+		const server = new MockSeafile();
+		server.put("/Main/live.md", "pushed");
+		const phone = new Device("phone", server, "merge", "Main");
+		await phone.sync();
+		let requests = 0;
+		server.onRequest = () => { requests++; };
+		const edit = async () => (await phone.engine(new Set(["live.md"]))).run(true);
+		check("download event stays local", (await edit()).skipped && requests === 0);
+		const file = phone.local.files.get("live.md")!;
+		file.data = new TextEncoder().encode("edited"); // same size and unchanged mtime
+		check("touch rechecks bytes despite metadata match", (await edit()).uploaded === 1 && server.get("/Main/live.md") === "edited");
+		requests = 0;
+		check("repeat event never echoes an upload", (await edit()).skipped && requests === 0);
+		server.put("/Main/live.md", "remote");
+		await phone.sync();
+		check("regular sync still checks the remote", phone.local.text("live.md") === "remote");
+	}
 
 	// ---------------- API: login, libraries
 	{
