@@ -1,3 +1,4 @@
+import { loadSnapshot, saveSnapshot } from "./state";
 import { App, debounce, Menu, Modal, Notice, Platform, Plugin, requestUrl, setIcon, TAbstractFile, TFile, TFolder } from "obsidian";
 import { fmt } from "./time";
 import { AdapterBaseStore, ObsidianLocal } from "./local";
@@ -192,7 +193,7 @@ export default class SeafileSyncPlugin extends Plugin {
 			// layout ready → vault index is loaded; give other plugins a moment.
 			if (this.settings.syncOnStartup && this.isConfigured()) window.setTimeout(() => void this.sync("startup"), 3000);
 			this.restartTimers();
-			void this.loadSyncedIndex();
+			void this.loadSyncedIndex().catch((e) => this.log("Cannot load sync index: " + e.message));
 			this.watchExplorer();
 		});
 		this.registerEvent(this.app.workspace.on("layout-change", () => this.watchExplorer()));
@@ -312,7 +313,7 @@ export default class SeafileSyncPlugin extends Plugin {
 	api(): SeafileApi {
 		const token = this.getToken();
 		if (!this.settings.server || !token) throw new Error("Not signed in");
-		return new SeafileApi(this.http, this.settings.server, token, this.settings.rewriteFileServer);
+		return new SeafileApi(this.http, this.settings.server, token, this.settings.rewriteFileServer, this.settings.readOnly);
 	}
 
 	// ---------- triggers
@@ -371,7 +372,7 @@ export default class SeafileSyncPlugin extends Plugin {
 	private ignoredCommon(path: string, isDir: boolean): boolean {
 		const cfg = this.app.vault.configDir;
 		const own = this.pluginDir;
-		if (path === `${own}/data.json` || path.startsWith(`${own}/sync-state`) || path.startsWith(`${own}/base`)) return true;
+		if (this.under(path, own)) return true;
 		if (path === `${cfg}/workspace.json` || path === `${cfg}/workspace-mobile.json`) return true;
 		if (path === PROFILE_DIR || path.startsWith(PROFILE_DIR + "/")) return true;
 		if (path === cfg || path.startsWith(cfg + "/")) {
@@ -480,30 +481,23 @@ export default class SeafileSyncPlugin extends Plugin {
 	private async loadState(tg: Target): Promise<SyncState> {
 		const a = this.app.vault.adapter;
 		const path = this.statePath(tg);
-		try {
-			if (await a.exists(path)) {
-				const st = JSON.parse(await a.read(path)) as SyncState;
-				if (st.version === 1 && st.target === this.targetKey(tg)) return st;
-				this.log(`${tg.local || "vault"}: sync target changed — starting with a fresh state`);
-			}
-		} catch (e) {
-			this.log("could not read state: " + (e as Error).message);
-		}
+		const st = await loadSnapshot(a, path);
+		if (st?.target === this.targetKey(tg)) return st;
+		if (st) this.log(`${tg.local || "vault"}: sync target changed — starting with a fresh state`);
 		return emptyState(this.targetKey(tg));
 	}
 
 	private async saveState(tg: Target, st: SyncState) {
-		const a = this.app.vault.adapter;
-		const path = this.statePath(tg);
-		const tmp = path + ".tmp";
-		await a.write(tmp, JSON.stringify(st));
-		if (await a.exists(path)) await a.remove(path);
-		await a.rename(tmp, path);
+		await saveSnapshot(this.app.vault.adapter, this.statePath(tg), st);
 	}
 
 	async resetState() {
 		const a = this.app.vault.adapter;
-		for (const tg of this.targets()) if (await a.exists(this.statePath(tg))) await a.remove(this.statePath(tg));
+		for (const tg of this.targets()) {
+			for (const path of [this.statePath(tg) + ".tmp", this.statePath(tg)]) {
+				if (await a.exists(path)) await a.remove(path);
+			}
+		}
 		this.synced.clear();
 		this.tokens.clear();
 		this.refreshBadges();
@@ -593,7 +587,7 @@ export default class SeafileSyncPlugin extends Plugin {
 	/** Settings worth copying between devices: everything except identity and connection. */
 	private portableSettings(): Partial<Settings> {
 		const copy: Partial<Settings> = { ...this.settings };
-		for (const k of ["secretId", "deviceName", "server", "username", "repoId", "repoName", "remoteFolder", "paused"] as const) delete copy[k];
+		for (const k of ["secretId", "deviceName", "server", "username", "repoId", "repoName", "remoteFolder", "paused", "readOnly", "deleteThreshold"] as const) delete copy[k];
 		return copy;
 	}
 
@@ -625,6 +619,7 @@ export default class SeafileSyncPlugin extends Plugin {
 						this.settings = { ...DEFAULT_SETTINGS, ...keep, ...data,
 							secretId: keep.secretId, deviceName: keep.deviceName, server: keep.server, username: keep.username,
 							repoId: keep.repoId, repoName: keep.repoName, remoteFolder: keep.remoteFolder, paused: keep.paused,
+							readOnly: keep.readOnly, deleteThreshold: keep.deleteThreshold,
 						};
 						await this.saveSettings();
 						this.restartTimers();
@@ -722,11 +717,12 @@ export default class SeafileSyncPlugin extends Plugin {
 			mergeExtensions: s.mergeExtensions.split(",").map((x) => x.trim().toLowerCase().replace(/^\./, "")).filter(Boolean),
 			maxFileSize: s.maxFileSizeMB * 1024 * 1024,
 			concurrency: s.concurrency,
+			readOnly: s.readOnly,
 			syncEmptyDirs: s.syncEmptyDirs,
 			deleteThreshold: s.deleteThreshold,
 			isIgnored: tg.id === "main" ? (p, d) => this.isIgnored(p, d) : (p, d) => this.ignoredCommon(full(p), !!d),
 			filterKey: JSON.stringify([
-				s.ignore, s.maxFileSizeMB, s.syncConfigDir, s.cfgCore, s.cfgAppearance, s.cfgHotkeys, s.cfgPlugins,
+				s.readOnly, s.ignore, s.maxFileSizeMB, s.syncConfigDir, s.cfgCore, s.cfgAppearance, s.cfgHotkeys, s.cfgPlugins,
 				s.cfgPluginSettings, s.syncImages, s.syncAudio, s.syncVideo, s.syncPdf, s.syncOther, s.syncEmptyDirs,
 				tg.id === "main" ? [s.onlyFolders, this.targets().map((x) => x.local)] : null,
 			]),

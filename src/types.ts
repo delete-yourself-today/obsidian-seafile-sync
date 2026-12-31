@@ -43,7 +43,6 @@ export interface RemoteFS {
 	/** Upload/overwrite; returns the new object id. Parent folders are created. */
 	upload(path: string, data: ArrayBuffer): Promise<string>;
 	deleteFile(path: string): Promise<void>;
-	deleteDir(path: string): Promise<void>;
 	mkdir(path: string): Promise<void>;
 }
 
@@ -81,8 +80,9 @@ export interface SyncOptions {
 	mergeExtensions: string[]; // e.g. ["md","txt"]
 	maxFileSize: number; // bytes, 0 = unlimited
 	concurrency: number;
+	readOnly: boolean;
 	syncEmptyDirs: boolean;
-	/** Ask before doing more than this many deletions in one run (0 = never ask). */
+	/** Ask before doing more than this many deletions in one run (0 = always ask). */
 	deleteThreshold: number;
 	isIgnored(path: string, isDir?: boolean): boolean;
 	/** Changes whenever what is included/excluded changes; forces a full comparison. */

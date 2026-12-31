@@ -71,7 +71,7 @@ async function main() {
 	for (const f of ["main.js", "manifest.json", "styles.css"]) files[`.obsidian/plugins/${ID}/${f}`] = fs.readFileSync(path.join(root, f), "utf8");
 	files[`.obsidian/plugins/${ID}/data.json`] = JSON.stringify({
 		server: `http://127.0.0.1:${PORT}`, username: "alex@example.com", secretId: "e2e-phone", repoId: "repo-1", repoName: "Notes",
-		remoteFolder: "Vault", deviceName: "Phone", syncOnStartup: false, intervalMinutes: 0, syncOnChangeSeconds: 0, pollSeconds: 0, notices: "all", deleteThreshold: 20,
+		remoteFolder: "Vault", deviceName: "Phone", syncOnStartup: false, intervalMinutes: 0, syncOnChangeSeconds: 0, pollSeconds: 0, notices: "all", readOnly: false, syncEmptyDirs: true, deleteThreshold: 20,
 	});
 	files[".obsidian/community-plugins.json"] = JSON.stringify([ID]);
 	files[".obsidian/appearance.json"] = JSON.stringify({ theme: "obsidian" });

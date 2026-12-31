@@ -1,3 +1,4 @@
+import { loadSnapshot, saveSnapshot } from "../src/state";
 import { merge3 } from "../src/merge";
 import { isExcalidraw } from "../src/excalidraw";
 import { compressToBase64, decompressFromBase64 } from "lz-string";
@@ -27,6 +28,8 @@ class Device {
 	deleteAnswer: "delete" | "restore" | "skip" = "delete";
 	asked = 0;
 	maxFileSize = 0;
+	readOnly = false;
+	threshold = 5;
 	view: LocalFS | null = null;
 	constructor(public name: string, public server: MockSeafile, public conflict: ConflictStrategy = "merge", public folder = "Vault", public ignore: string[] = []) {}
 
@@ -37,7 +40,7 @@ class Device {
 	}
 
 	async engine() {
-		const api = new SeafileApi(this.server.http, "https://seaf.test/", "T");
+		const api = new SeafileApi(this.server.http, "https://seaf.test/", "T", false, this.readOnly);
 		const remote = new SeafileRemote(api, this.server.repo, this.folder);
 		await remote.prepare();
 		const res = new RegExpList(this.ignore);
@@ -47,10 +50,11 @@ class Device {
 			deviceName: this.name,
 			mergeExtensions: ["md", "txt"],
 			maxFileSize: this.maxFileSize,
-			filterKey: this.ignore.join("\n") + "|" + this.maxFileSize,
+			filterKey: this.readOnly + "|" + this.ignore.join("\n") + "|" + this.maxFileSize,
 			concurrency: 3,
 			syncEmptyDirs: true,
-			deleteThreshold: 5,
+			readOnly: this.readOnly,
+			deleteThreshold: this.threshold,
 			isIgnored: (p) => res.test(p),
 			confirmDeletes: async () => {
 				this.asked++;
@@ -98,6 +102,80 @@ async function main() {
 	check("glob folder name matches content", g(".git", ".git/config"));
 
 	// ---------------- API: login, libraries
+	{
+		const server = new MockSeafile();
+		const phone = new Device("phone", server, "merge", "Main");
+		phone.local.set("n.md", "first");
+		server.onRequest = (method, path) => {
+			if (method === "POST" && path.includes("/upload-api/")) {
+				server.onRequest = null;
+				phone.local.set("n.md", "later"); // same byte count
+			}
+		};
+		await phone.sync();
+		check("first upload used earlier bytes", server.get("/Main/n.md") === "first");
+		await phone.sync();
+		check("in-flight edit retried", server.get("/Main/n.md") === "later");
+
+		server.put("/Main/sub/a.md", "old");
+		await phone.sync();
+		phone.local.files.delete("sub/a.md");
+		phone.local.dirs.delete("sub");
+		phone.threshold = 0;
+		server.onRequest = (method, path, file) => {
+			if (method === "DELETE" && file === "/Main/sub/a.md") server.put("/Main/sub/new.md", "desktop");
+		};
+		await phone.sync();
+		check("one deletion prompts", phone.asked === 1);
+		check("concurrent child survives", server.get("/Main/sub/new.md") === "desktop");
+	}
+	{
+		const server = new MockSeafile();
+		server.put("/Main/a.md", "original");
+		server.put("/Writing/a.md", "outside");
+		const phone = new Device("phone", server, "merge", "Main");
+		phone.readOnly = true;
+		let writes = 0;
+		server.onRequest = (m) => { if (m !== "GET") writes++; };
+		await phone.sync();
+		check("download only scopes the folder", phone.local.text("a.md") === "original" && phone.local.files.size === 1);
+		server.put("/Main/a.md", "updated");
+		await phone.sync();
+		check("download only refreshes clean notes", phone.local.text("a.md") === "updated");
+		phone.local.set("a.md", "typed");
+		phone.local.set("local.md", "local");
+		server.put("/Main/a.md", "other");
+		await phone.sync();
+		check("download only preserves edits", phone.local.text("a.md") === "typed" && server.get("/Main/a.md") === "other");
+		phone.local.files.delete("a.md");
+		await phone.sync();
+		check("download only restores missing note", phone.local.text("a.md") === "other");
+		const api = new SeafileApi(server.http, "https://seaf.test/", "T", false, true);
+		let blocked = 0;
+		try { await api.deleteFile(server.repo, "/Main/a.md"); } catch { blocked++; }
+		try { await api.putText(server.repo, "/Main/profile.json", "test"); } catch { blocked++; }
+		check("manual writes blocked", blocked === 2);
+		check("no writes in download only", writes === 0);
+	}
+	{
+		const files = new Map<string, string>();
+		const storage = {
+			exists: async (k: string) => files.has(k),
+			read: async (k: string) => files.get(k)!,
+			write: async (k: string, data: string) => { files.set(k, data); },
+			remove: async (k: string) => { files.delete(k); },
+			rename: async (a: string, b: string) => { files.set(b, files.get(a)!); files.delete(a); },
+		};
+		await saveSnapshot(storage, "state", emptyState("first"));
+		try {
+			await saveSnapshot({ ...storage, rename: async () => { throw Error("interrupted"); } }, "state", emptyState("next"));
+		} catch { /* simulated shutdown */ }
+		check("interrupted snapshot recovered", (await loadSnapshot(storage, "state"))?.target === "next" && files.has("state"));
+		files.set("state", "{");
+		let failed = false;
+		try { await loadSnapshot(storage, "state"); } catch { failed = true; }
+		check("corrupt state halts sync", failed);
+	}
 	const server = new MockSeafile();
 	check("login ok", (await SeafileApi.login(server.http, "https://seaf.test", "u", "pw")) === "T");
 	let loginErr = "";
@@ -176,7 +254,7 @@ async function main() {
 	A.local.dirs.delete("dir");
 	await A.sync();
 	await B.sync();
-	check("folder delete propagates", !B.local.dirs.has("dir") && !server.dirs.has("/Vault/dir"), [...B.local.dirs]);
+	check("server folder retained", B.local.dirs.has("dir") && server.dirs.has("/Vault/dir"), [...B.local.dirs]);
 
 	// Edit vs delete → edit wins
 	A.local.files.delete("img/pic.png");

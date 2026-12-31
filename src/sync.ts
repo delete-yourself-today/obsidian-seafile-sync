@@ -48,7 +48,11 @@ export class SyncEngine {
 
 	private async record(path: string, data: ArrayBuffer, hash: string, rid: string): Promise<void> {
 		const st = await this.local.stat(path);
-		this.state.files[path] = { lh: hash, lm: st ? st.mtime : 0, ls: st ? st.size : data.byteLength, rid };
+		// An editor may have saved again during the transfer. Only cache metadata
+		// if it describes the bytes that were actually synchronized.
+		const matches = st && st.size === data.byteLength && (await sha256(await this.local.read(path))) === hash;
+		if (!matches) this.retryNeeded = true;
+		this.state.files[path] = { lh: hash, lm: matches ? st.mtime : 0, ls: matches ? st.size : -1, rid };
 		await this.rememberBase(path, hash, data);
 	}
 
@@ -184,6 +188,15 @@ export class SyncEngine {
 			const l = L.get(p);
 			const r = R.get(p);
 			const s = state.files[p];
+			if (opt.readOnly) {
+				if (r && !l) actions.push({ k: "download", path: p, r, expectLocal: null, why: "download only" });
+				else if (r && l && s && !localChanged.has(p) && r.id !== s.rid) {
+					actions.push({ k: "download", path: p, r, expectLocal: s.lh, why: "changed remotely" });
+				} else if (l && localChanged.has(p)) {
+					opt.log("download only: kept local file " + p);
+				}
+				continue;
+			}
 			if (l && r) {
 				if (s) {
 					const lc = localChanged.has(p);
@@ -209,7 +222,7 @@ export class SyncEngine {
 		// ---- 4. Mass-deletion guard
 		const delL = actions.filter((a) => a.k === "delLocal").map((a) => a.path);
 		const delR = actions.filter((a) => a.k === "delRemote").map((a) => a.path);
-		if (opt.deleteThreshold > 0 && delL.length + delR.length > opt.deleteThreshold) {
+		if (delL.length + delR.length > opt.deleteThreshold) {
 			const answer = await opt.confirmDeletes(delL, delR);
 			if (answer === "restore") {
 				opt.log(`deletions declined: restoring ${delL.length + delR.length} files instead`);
@@ -230,6 +243,7 @@ export class SyncEngine {
 		for (const a of actions) if (a.k === "forget") delete state.files[a.path];
 		let done = 0;
 		let sinceSave = 0;
+		let saving = false;
 		const total = work.length;
 		if (total) opt.log(`plan: ${total} file operations`);
 		opt.onProgress?.(0, total, "");
@@ -244,14 +258,21 @@ export class SyncEngine {
 			}
 			done++;
 			opt.onProgress?.(done, total, a.path);
-			if (++sinceSave >= 25) {
+			if (++sinceSave >= 25 && !saving) {
 				sinceSave = 0;
-				await opt.saveState(state);
+				saving = true;
+				try {
+					await opt.saveState(state);
+				} catch (e) {
+					res.errors.push("checkpoint: " + (e as Error).message);
+				} finally {
+					saving = false;
+				}
 			}
 		});
 
 		// ---- 6. Folders
-		if (opt.syncEmptyDirs) {
+		if (opt.syncEmptyDirs && !opt.readOnly) {
 			try {
 				await this.syncDirs(Ld, Rd, allRemotePaths, res);
 			} catch (e) {
@@ -511,7 +532,6 @@ export class SyncEngine {
 
 		const union = [...new Set([...Ld, ...Rd, ...Sd])].sort((a, b) => b.length - a.length); // deepest first
 		const removedLocal = new Set<string>();
-		const removedRemote = new Set<string>();
 		const toCreateRemote: string[] = [];
 		const toCreateLocal: string[] = [];
 
@@ -528,12 +548,9 @@ export class SyncEngine {
 					} else final.add(d);
 				} else toCreateRemote.push(d);
 			} else if (!inL && inR) {
-				if (inS && !hasChildren(remoteNow, d, removedRemote)) {
-					await this.remote.deleteDir(d);
-					this.remoteModified = true;
-					removedRemote.add(d);
-					opt.log(`✕ server folder ${d}`);
-				} else toCreateLocal.push(d);
+				// Seafile directory deletion is recursive. A fresh child can arrive
+				// even after an emptiness check, so never delete a server folder.
+				toCreateLocal.push(d);
 			}
 		}
 		for (const d of toCreateRemote.reverse()) {

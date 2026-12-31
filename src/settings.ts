@@ -18,6 +18,7 @@ export interface Settings {
 	mergeExtensions: string;
 	syncConfigDir: boolean;
 	ignore: string;
+	readOnly: boolean;
 	syncEmptyDirs: boolean;
 	intervalMinutes: number;
 	syncOnStartup: boolean;
@@ -68,13 +69,14 @@ export const DEFAULT_SETTINGS: Settings = {
 	mergeExtensions: "md, txt",
 	syncConfigDir: false,
 	ignore: [".trash/", ".git/", ".DS_Store", "Thumbs.db", "desktop.ini", "*.tmp"].join("\n"),
-	syncEmptyDirs: true,
+	readOnly: true,
+	syncEmptyDirs: false,
 	intervalMinutes: 5,
 	syncOnStartup: true,
 	syncOnChangeSeconds: 15,
 	syncOnResume: true,
 	maxFileSizeMB: 100,
-	deleteThreshold: 20,
+	deleteThreshold: 0,
 	concurrency: 4,
 	notices: "errors",
 	rewriteFileServer: false,
@@ -448,6 +450,11 @@ export class SeafileSettingTab extends PluginSettingTab {
 							},
 						],
 					},
+					{
+						name: L("Download only", "Только скачивание"),
+						desc: L("Keep local edits and skip deletions. Turn off for two-way sync.", "Сохранять локальные правки и пропускать удаления. Отключите для двусторонней синхронизации."),
+						control: { type: "toggle", key: "readOnly" },
+					},
 					{ name: L("Empty folders", "Пустые папки"), control: { type: "toggle", key: "syncEmptyDirs" } },
 					{
 						name: L("Ignore", "Игнорировать"),
@@ -633,7 +640,7 @@ export class SeafileSettingTab extends PluginSettingTab {
 					{ name: L("Device name", "Имя устройства"), desc: L("Used in conflict file names.", "Используется в именах копий конфликтов."), control: { type: "text", key: "deviceName" } },
 					{
 						name: L("Ask before deleting more than N files", "Спрашивать перед удалением больше N файлов"),
-						desc: L("Protects against mass deletion. 0 = never ask.", "Защита от массового удаления. 0 — не спрашивать."),
+						desc: L("Protects against mass deletion. 0 = always ask.", "Защита от массового удаления. 0 — всегда спрашивать."),
 						control: { type: "number", key: "deleteThreshold", min: 0, step: 1 },
 					},
 				],

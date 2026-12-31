@@ -2,7 +2,7 @@
 // The same steps run on the desktop app and on a phone; only the camera differs.
 import type { MockSeafile } from "../mock";
 
-export const ID = "seafile-vault-sync";
+export const ID = "seafile-vault-sync-personal";
 
 export type Run = <T = unknown>(body: string) => Promise<T>;
 
@@ -39,7 +39,7 @@ export async function takeShots(run: Run, mock: MockSeafile, cam: Camera, lang: 
 	// Clean demo vault: remove everything else (here and on the server).
 	await run(`
 		await closeModals();
-		P.settings.deleteThreshold = 0; await P.saveSettings();
+		P.settings.deleteThreshold = 10000; await P.saveSettings();
 		for (const f of [...app.vault.getRoot().children]) await app.fileManager.trashFile(f);
 		await SY();
 		P.settings.deleteThreshold = 20; await P.saveSettings();

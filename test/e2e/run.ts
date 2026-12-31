@@ -28,7 +28,7 @@ if (!OBSIDIAN) {
 	process.exit(2);
 }
 
-const ID = "seafile-vault-sync";
+const ID = "seafile-vault-sync-personal";
 const root = path.resolve(path.dirname(process.argv[1]), "../..");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "seafile-e2e-"));
 const vault = path.join(work, "My Vault");
@@ -68,7 +68,7 @@ function writeVault(serverUrl: string, lang: string) {
 			syncOnChangeSeconds: 0,
 			pollSeconds: 0,
 			notices: "all",
-			deleteThreshold: 20,
+			readOnly: false, syncEmptyDirs: true, deleteThreshold: 20,
 		})
 	);
 	fs.mkdirSync(userData, { recursive: true });

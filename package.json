@@ -8,7 +8,8 @@
     "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
     "test": "node test/build-tests.mjs && node test/out/sync.test.js",
     "version": "node version-bump.mjs && git add manifest.json versions.json",
-    "e2e": "node test/build-tests.mjs && node test/out/e2e.js"
+    "e2e": "node test/build-tests.mjs && node test/out/e2e.js",
+    "release": "node scripts/release.mjs"
   },
   "license": "MIT",
   "devDependencies": {
@@ -20,7 +21,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/grissspy/obsidian-seafile-sync.git"
+    "url": "https://github.com/delete-yourself-today/obsidian-seafile-sync.git"
   },
   "dependencies": {
     "lz-string": "^1.5.0"

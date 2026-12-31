@@ -117,7 +117,7 @@ function form(fields: Record<string, string>): string {
 export class SeafileApi {
 	readonly server: string;
 
-	constructor(private http: Http, server: string, private token: string, private rewriteFileServer = false) {
+	constructor(private http: Http, server: string, private token: string, private rewriteFileServer = false, readonly readOnly = false) {
 		this.server = server.trim().replace(/\/+$/, "");
 	}
 
@@ -146,6 +146,9 @@ export class SeafileApi {
 	}
 
 	private async call(path: string, init: Omit<HttpRequest, "url"> = {}, okStatuses = [200, 201]): Promise<HttpResponse> {
+		if (this.readOnly && init.method && init.method !== "GET" && !path.endsWith("/?op=setpassword")) {
+			throw new Error("Download only is enabled");
+		}
 		const res = await this.http({
 			url: this.server + path,
 			...init,
@@ -279,6 +282,7 @@ export class SeafileApi {
 
 	/** Multipart upload (replace=1). Returns the uploaded file's object id. */
 	async uploadTo(link: string, parentDir: string, relativeDir: string, fileName: string, data: ArrayBuffer): Promise<{ id: string; name: string }> {
+		if (this.readOnly) throw new Error("Download only is enabled");
 		const boundary = "----SeafileVaultSync" + Math.random().toString(16).slice(2);
 		const enc = new TextEncoder();
 		const parts: Uint8Array[] = [];
@@ -411,9 +415,6 @@ export class SeafileApi {
 		await this.call(`/api2/repos/${repo}/file/?p=${encodeURIComponent(absPath)}`, { method: "DELETE" }, [200, 404]);
 	}
 
-	async deleteDir(repo: string, absPath: string): Promise<void> {
-		await this.call(`/api2/repos/${repo}/dir/?p=${encodeURIComponent(absPath)}`, { method: "DELETE" }, [200, 404]);
-	}
 }
 
 /** RemoteFS view of one folder inside a Seafile library. */
@@ -475,6 +476,7 @@ export class SeafileRemote implements RemoteFS {
 		} catch (e) {
 			if (e instanceof SeafileError && e.status === 404) {
 				// Base folder does not exist yet: create it so uploads have a parent.
+				if (this.api.readOnly) throw e;
 				if (this.base !== "/") await this.api.mkdirs(this.repo, this.base);
 				return { files, dirs };
 			}
@@ -537,9 +539,6 @@ export class SeafileRemote implements RemoteFS {
 		await this.api.deleteFile(this.repo, this.abs(path));
 	}
 
-	async deleteDir(path: string): Promise<void> {
-		await this.api.deleteDir(this.repo, this.abs(path));
-	}
 
 	async mkdir(path: string): Promise<void> {
 		await this.api.mkdirs(this.repo, this.abs(path));
